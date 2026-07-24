@@ -390,6 +390,17 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
         // -----------------------------------------------------------------
         // DETECCIÓN DE CAMBIOS DE TRABAJO (Lógica validada)
         // -----------------------------------------------------------------
+        let opsExcluidas = [];
+        try {
+            const resExcluidas = await fetch('opsExcluidas.json'); 
+            if (resExcluidas.ok) {
+                opsExcluidas = await resExcluidas.json();
+            }
+        } catch (e) {
+            console.warn("No se pudo cargar el archivo de OPs excluidas, se continuará sin filtro.", e);
+        }
+
+        // 1. Ordenamos ABSOLUTAMENTE TODOS los datos cronológicamente una sola vez
         const datosOrdenados = [...dataProd].sort((a, b) => {
             return new Date(parseIniflexDate(a.data_hora_fim || a.data_registro)) - 
                    new Date(parseIniflexDate(b.data_hora_fim || b.data_registro));
@@ -399,7 +410,8 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
         let misPuntosDeCambio = [];
 
         datosOrdenados.forEach((item, index) => {
-            const opActual = item.op;
+            const opActual = Number(item.op);
+            if (!opActual) return;
 
             if (ultimaOP !== null && opActual !== ultimaOP) {
                 const itemAnterior = datosOrdenados[index - 1];
@@ -408,21 +420,39 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
 
                 // Verificamos que el cambio esté dentro del rango estricto del turno
                 if (timestampCambio >= estrictoInicio && timestampCambio <= estrictoFin) {
-                    const dtCambio = new Date(timestampCambio);
-                    const horaCambio = dtCambio.getHours();
-                    let indexCasillero = horaCambio - 6;
-                    if (indexCasillero < 0) indexCasillero += 24;
+                    
+                    // REGLA CLAVE: 
+                    // Si la OP anterior está en la lista de exclusión, SÓLO permitimos registrar 
+                    // el salto si la OP actual es UNA OP VÁLIDA (que no esté excluida). 
+                    // Esto evita el parpadeo cruzado entre las OPs 1989 y 1903.
+                    const anteriorEsExcluida = opsExcluidas.includes(Number(ultimaOP));
+                    const actualEsExcluida = opsExcluidas.includes(opActual);
 
-                    // Mapeamos la hora exacta al eje X de las etiquetas globales
-                    const etiquetaX = indexCasillero >= 0 && indexCasillero < globalLabels.length 
-                        ? globalLabels[indexCasillero] 
-                        : "06:00";
+                    // Si la anterior es excluida, solo queremos ver el cartel cuando salte a una OP productiva final
+                    if (!anteriorEsExcluida || !actualEsExcluida) {
+                        
+                        // O si prefieres ocultar por completo las transiciones entre las excluidas entre sí:
+                        if (!(anteriorEsExcluida && actualEsExcluida)) {
+                            const dtCambio = new Date(timestampCambio);
+                            const horaCambio = dtCambio.getHours();
+                            let indexCasillero = horaCambio - 6;
+                            if (indexCasillero < 0) indexCasillero += 24;
 
-                    misPuntosDeCambio.push({
-                        x: etiquetaX,
-                        y: 500, // Altura de referencia fija para el triángulo en el gráfico
-                        opInfo: `Cambio de OP: ${ultimaOP} ➔ ${opActual}`
-                    });
+                            const etiquetaX = indexCasillero >= 0 && indexCasillero < globalLabels.length 
+                                ? globalLabels[indexCasillero] 
+                                : "06:00";
+
+                            // Evitamos duplicar un cartel exactamente en la misma hora
+                            const yaExisteEnHora = misPuntosDeCambio.some(p => p.x === etiquetaX);
+
+                            if (!yaExisteEnHora) {
+                                misPuntosDeCambio.push({
+                                    x: etiquetaX,
+                                    opInfo: `Cambio de OP: ${ultimaOP} ➔ ${opActual}`
+                                });
+                            }
+                        }
+                    }
                 }
             }
             ultimaOP = opActual;
@@ -776,7 +806,7 @@ const shiftsBackgroundPlugin = {
     }
 };
 
-function initGlobalChart() {
+async function initGlobalChart() {
     const canvas = document.getElementById('productionChart');
     if (!canvas) return; 
     const ctx = canvas.getContext('2d');
@@ -785,7 +815,90 @@ function initGlobalChart() {
         productionChartInstance.destroy();
     }
 
+    // 1. Carga de eventos de planta
+    let eventosPlanta = [];
+    try {
+        const resEventos = await fetch('eventosPlanta.json');
+        if (resEventos.ok) {
+            eventosPlanta = await resEventos.json();
+        }
+    } catch (e) {
+        console.warn("No se pudieron cargar los eventos de planta.", e);
+    }
+
+    // =========================================================================
+    // EXTRACCIÓN DINÁMICA DE LA FECHA ACTIVA DEL INPUT
+    // =========================================================================
+    const dateInputVal = document.getElementById("production-date").value; // Viene en formato "YYYY-MM-DD"
+    let fechaActualTurno = "";
+    if (dateInputVal) {
+        const [yyyy, mm, dd] = dateInputVal.split('-');
+        fechaActualTurno = `${dd}/${mm}/${yyyy}`; // Se transforma a "DD/MM/YYYY" para calzar con el JSON
+    }
+    // =========================================================================
+
+    // 2. Plugin para línea roja punteada y recuadro interno de mensajes
+    const lineaRojaPlugin = {
+        id: 'lineaRojaPlugin',
+        afterDraw(chart) {
+            const { ctx, chartArea: { top, bottom, left, right }, scales: { x, y } } = chart;
+            
+            eventosPlanta.forEach(evento => {
+                if (evento.fecha.trim() === fechaActualTurno.trim()) {
+                    const xCoor = x.getPixelForValue(evento.hora);
+
+                    if (xCoor !== undefined && !isNaN(xCoor)) {
+                        ctx.save();
+                        
+                        // Línea vertical roja intensa y punteada
+                        ctx.beginPath();
+                        ctx.lineWidth = 2;
+                        ctx.strokeStyle = '#ff1a1a'; 
+                        ctx.setLineDash([6, 6]);     
+                        ctx.moveTo(xCoor, top);
+                        ctx.lineTo(xCoor, bottom);
+                        ctx.stroke();
+                        ctx.setLineDash([]);         
+
+                        // Configuración del texto y la caja contenedora
+                        ctx.font = 'bold 11px sans-serif';
+                        const textMetrics = ctx.measureText(evento.mensaje);
+                        const paddingX = 10;
+                        const paddingY = 6;
+                        const boxWidth = textMetrics.width + (paddingX * 2);
+                        const boxHeight = 22;
+
+                        let boxX = xCoor - (boxWidth / 2);
+                        let boxY = top + 10;
+
+                        if (boxX < left + 5) boxX = left + 5;
+                        if (boxX + boxWidth > right - 5) boxX = right - boxWidth - 5;
+
+                        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)'; 
+                        ctx.strokeStyle = '#ff1a1a';
+                        ctx.lineWidth = 1.5;
+
+                        ctx.beginPath();
+                        ctx.roundRect ? ctx.roundRect(boxX, boxY, boxWidth, boxHeight, 4) : ctx.rect(boxX, boxY, boxWidth, boxHeight);
+                        ctx.fill();
+                        ctx.stroke();
+
+                        ctx.fillStyle = '#ff1a1a';
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText(evento.mensaje, boxX + (boxWidth / 2), boxY + (boxHeight / 2));
+                        
+                        ctx.restore();
+                    }
+                }
+            });
+        }
+    };
+
     const chartDataExtended = [...hourlyProduction, hourlyProduction[23]];
+
+    const maxProd = Math.max(...chartDataExtended, 0);
+    const suggestedMaxY = maxProd > 0 ? maxProd * 1.10 : 1000;
 
     productionChartInstance = new Chart(ctx, {
         type: 'line',
@@ -795,12 +908,12 @@ function initGlobalChart() {
                 label: 'Producción Total Planta (kg/h)',
                 data: chartDataExtended, 
                 borderColor: '#00f2fe', 
-                backgroundColor: 'rgba(0, 242, 254, 0.06)', // Relleno sutil que acompaña la altura
-                borderWidth: 2, // <--- Línea más gruesa para que destaque en el gráfico grande
+                backgroundColor: 'rgba(0, 242, 254, 0.06)', 
+                borderWidth: 2, 
                 tension: 0.35, 
                 pointBackgroundColor: '#00f2fe',
-                pointRadius: 2.5, // <--- Puntos más grandes en cada hora
-                pointHoverRadius: 8, // <--- Efecto hover más marcado al pasar el mouse
+                pointRadius: 2.5, 
+                pointHoverRadius: 8, 
                 fill: true
             }]
         },
@@ -810,7 +923,7 @@ function initGlobalChart() {
             plugins: {
                 legend: { display: true, labels: { color: '#ffffff', font: { size: 12 } } },
                 tooltip: {
-                    backgroundColor: '#111',
+                    backgroundColor: '#000000',
                     titleColor: '#00f2fe',
                     bodyFont: { size: 13 },
                     callbacks: {
@@ -825,7 +938,7 @@ function initGlobalChart() {
             scales: {
                 x: { 
                     grid: { color: '#222' }, 
-                    ticks: { color: '#888', font: { size: 11 } } // Letras de horas un toque más grandes
+                    ticks: { color: '#888', font: { size: 11 } } 
                 },
                 y: { 
                     grid: { color: '#222' }, 
@@ -834,11 +947,12 @@ function initGlobalChart() {
                         font: { size: 11 },
                         callback: v => v.toLocaleString('es-AR') + ' kg' 
                     }, 
-                    beginAtZero: true 
+                    beginAtZero: true,
+                    suggestedMax: suggestedMaxY 
                 }
             }
         },
-        plugins: [shiftsBackgroundPlugin] // Mantiene el plugin de los fondos matemáticos
+        plugins: [shiftsBackgroundPlugin, lineaRojaPlugin] 
     });
 }
 
@@ -891,7 +1005,7 @@ function renderDashboard(filterSector) {
             //const esHecce2 = (machine.id == 505); //ESTA VARIABLE ES PARA CORREGIR HECCE 2 (ID 505) Y SU VOLUMEN DEBE DIVIDIRSE ENTRE 2
 
             if (data.quantities) { ////////// ESTO DEBE SER ELIMINADO CUANDO SE HAGA LA CORRECCIÓN DE UNIDADES //////////
-                if (esElba4 /* || esHecce2*/) { 
+                if (0 /*esElba4  || esHecce2*/) { 
                     // Debemos iterar sobre las claves del objeto y dividir sus valores
                     Object.keys(data.quantities).forEach(key => {
                         data.quantities[key] = data.quantities[key] / 2;
@@ -948,7 +1062,7 @@ function renderDashboard(filterSector) {
             // =========================================================================
             // CORRECCIÓN ESPECÍFICA PARA ELBA 4 (ID 509) Y HECCE 2 (ID 505)
             // =========================================================================
-            if (esElba4 /* || esHecce2 */) {
+            if (0 /*esElba4  || esHecce2 */) {
                 volManana = volManana / 2;
                 volTarde = volTarde / 2;
                 volNoche = volNoche / 2;
@@ -1092,6 +1206,74 @@ function initIndividualCharts(filterSector) {
                 individualChartsInstances[machine.id].destroy();
             }
 
+            // Plugin para dibujar la línea vertical fina y un cartel superior con diseño moderno y redondeado
+            const verticalLinePlugin = {
+                id: 'verticalLinePlugin',
+                afterDraw: (chart) => {
+                    const puntos = data.puntosCambio || [];
+                    if (puntos.length === 0) return;
+
+                    const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
+                    ctx.save();
+
+                    puntos.forEach(p => {
+                        const posX = x.getPixelForValue(p.x);
+
+                        // 1. Línea vertical fina de punta a punta
+                        ctx.beginPath();
+                        ctx.moveTo(posX, top);
+                        ctx.lineTo(posX, bottom);
+                        ctx.strokeStyle = '#f59e0b'; // Naranja industrial
+                        ctx.lineWidth = 1;          
+                        ctx.setLineDash([3, 3]);    
+                        ctx.stroke();
+                        ctx.setLineDash([]);        
+
+                        // 2. Configuración de texto y dimensiones del cartel (más grande y legible)
+                        ctx.font = 'bold 12px sans-serif';
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'top';
+
+                        const textoEtiqueta = p.opInfo.replace('Cambio de OP: ', '');
+                        const textWidth = ctx.measureText(textoEtiqueta).width;
+                        const boxWidth = textWidth + 14;  // Más ancho para que respire mejor
+                        const boxHeight = 20;             // Más alto
+                        const boxX = posX - (boxWidth / 2);
+                        const boxY = top + 4;
+                        const radius = 4;                 // Radio para las esquinas redondeadas
+
+                        // Sombra sutil para efecto flotante
+                        ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+                        ctx.shadowBlur = 6;
+                        ctx.shadowOffsetX = 0;
+                        ctx.shadowOffsetY = 2;
+
+                        // Fondo oscuro translúcido con esquinas redondeadas
+                        ctx.fillStyle = 'rgba(0, 0, 0, 0.95)';
+                        ctx.beginPath();
+                        ctx.roundRect(boxX, boxY, boxWidth, boxHeight, radius);
+                        ctx.fill();
+
+                        // Limpiamos la sombra para que el borde y el texto salgan nítidos
+                        ctx.shadowColor = 'transparent';
+                        ctx.shadowBlur = 0;
+
+                        // Borde naranja industrial elegante
+                        ctx.strokeStyle = '#f59e0b';
+                        ctx.lineWidth = 1.2;
+                        ctx.beginPath();
+                        ctx.roundRect(boxX, boxY, boxWidth, boxHeight, radius);
+                        ctx.stroke();
+
+                        // Texto principal de la OP en tono amarillo brillante
+                        ctx.fillStyle = '#f59e0b';
+                        ctx.fillText(textoEtiqueta, posX, boxY + 5);
+                    });
+
+                    ctx.restore();
+                }
+            };
+
             individualChartsInstances[machine.id] = new Chart(ctx, {
                 type: 'line',
                 data: {
@@ -1108,16 +1290,6 @@ function initIndividualCharts(filterSector) {
                             pointRadius: 1.5,
                             pointHoverRadius: 5,
                             fill: true
-                        },
-                        {
-                            label: 'Cambio de Trabajo',
-                            data: data.puntosCambio || [], // <--- Puntos dinámicos detectados
-                            pointStyle: 'triangle',
-                            pointRadius: 8,
-                            pointBackgroundColor: '#f59e0b', // Naranja industrial
-                            pointBorderColor: '#000',
-                            showLine: false,
-                            order: 0
                         }
                     ]
                 },
@@ -1132,10 +1304,6 @@ function initIndividualCharts(filterSector) {
                             bodyColor: '#fff',
                             callbacks: {
                                 label: function(context) {
-                                    // Si pasamos el mouse por encima del triángulo de cambio
-                                    if (context.dataset.label === 'Cambio de Trabajo') {
-                                        return context.raw.opInfo;
-                                    }
                                     let index = context.dataIndex > 23 ? 23 : context.dataIndex;
                                     let turnoInfo = index < 8 ? " (T. Mañana)" : (index < 16 ? " (T. Tarde)" : " (T. Noche)");
                                     return ` ${context.parsed.y.toLocaleString('es-AR', {maximumFractionDigits: 1})} kg${turnoInfo}`;
@@ -1155,11 +1323,16 @@ function initIndividualCharts(filterSector) {
                                 font: { size: 9 },
                                 callback: v => v.toLocaleString('es-AR') + ' kg'
                             },
-                            beginAtZero: true
+                            beginAtZero: true,
+                            // Calculamos el máximo real del gráfico y le sumamos un 15% extra de espacio arriba
+                            suggestedMax: function(context) {
+                                const maxData = Math.max(...machineDataExtended, 0);
+                                return maxData === 0 ? 100 : maxData * 1.10;
+                            }
                         }
                     }
                 },
-                plugins: [shiftsBackgroundPlugin]
+                plugins: [shiftsBackgroundPlugin, verticalLinePlugin]
             });
         });
     });
