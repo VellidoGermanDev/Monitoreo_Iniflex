@@ -1206,7 +1206,7 @@ function initIndividualCharts(filterSector) {
                 individualChartsInstances[machine.id].destroy();
             }
 
-            // Plugin para dibujar la línea vertical fina y un cartel superior con diseño moderno y redondeado
+            // Plugin para dibujar la línea vertical fina y carteles con control de superposición
             const verticalLinePlugin = {
                 id: 'verticalLinePlugin',
                 afterDraw: (chart) => {
@@ -1216,31 +1216,59 @@ function initIndividualCharts(filterSector) {
                     const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
                     ctx.save();
 
-                    puntos.forEach(p => {
+                    // Pre-calculamos las posiciones y anchos para detectar colisiones
+                    let cartelesCalculados = puntos.map(p => {
                         const posX = x.getPixelForValue(p.x);
+                        const textoEtiqueta = p.opInfo.replace('Cambio de OP: ', '');
+                        ctx.font = 'bold 12px sans-serif';
+                        const textWidth = ctx.measureText(textoEtiqueta).width;
+                        const boxWidth = textWidth + 14;
+                        const boxHeight = 20;
+                        return {
+                            posX,
+                            textoEtiqueta,
+                            boxWidth,
+                            boxHeight,
+                            level: 0 // Nivel 0 = arriba, Nivel 1 = abajo (si chocan)
+                        };
+                    });
 
+                    // Ordenamos de izquierda a derecha por coordenada X
+                    cartelesCalculados.sort((a, b) => a.posX - b.posX);
+
+                    // Lógica para alternar niveles si se superponen horizontalmente
+                    for (let i = 1; i < cartelesCalculados.length; i++) {
+                        const actual = cartelesCalculados[i];
+                        const anterior = cartelesCalculados[i - 1];
+
+                        // Si la posición X del actual choca con el ancho del anterior + un margen de seguridad (10px)
+                        if (actual.posX - (actual.boxWidth / 2) < (anterior.posX + (anterior.boxWidth / 2) + 10)) {
+                            // Alternamos el nivel vertical respecto al anterior para que no choquen
+                            actual.level = anterior.level === 0 ? 1 : 0;
+                        }
+                    }
+
+                    // Dibujamos cada cartel con su posición ya validada
+                    cartelesCalculados.forEach(c => {
                         // 1. Línea vertical fina de punta a punta
                         ctx.beginPath();
-                        ctx.moveTo(posX, top);
-                        ctx.lineTo(posX, bottom);
+                        ctx.moveTo(c.posX, top);
+                        ctx.lineTo(c.posX, bottom);
                         ctx.strokeStyle = '#f59e0b'; // Naranja industrial
                         ctx.lineWidth = 1;          
                         ctx.setLineDash([3, 3]);    
                         ctx.stroke();
                         ctx.setLineDash([]);        
 
-                        // 2. Configuración de texto y dimensiones del cartel (más grande y legible)
+                        // 2. Configuración de dimensiones y niveles
                         ctx.font = 'bold 12px sans-serif';
                         ctx.textAlign = 'center';
                         ctx.textBaseline = 'top';
 
-                        const textoEtiqueta = p.opInfo.replace('Cambio de OP: ', '');
-                        const textWidth = ctx.measureText(textoEtiqueta).width;
-                        const boxWidth = textWidth + 14;  // Más ancho para que respire mejor
-                        const boxHeight = 20;             // Más alto
-                        const boxX = posX - (boxWidth / 2);
-                        const boxY = top + 4;
-                        const radius = 4;                 // Radio para las esquinas redondeadas
+                        const boxX = c.posX - (c.boxWidth / 2);
+                        // Si el nivel es 1, baja el cartel 24 píxeles para colocarlo debajo del primero
+                        const boxY = c.level === 0 ? (top + 4) : (top + 26); 
+                        const radius = 4;
 
                         // Sombra sutil para efecto flotante
                         ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
@@ -1251,10 +1279,10 @@ function initIndividualCharts(filterSector) {
                         // Fondo oscuro translúcido con esquinas redondeadas
                         ctx.fillStyle = 'rgba(0, 0, 0, 0.95)';
                         ctx.beginPath();
-                        ctx.roundRect(boxX, boxY, boxWidth, boxHeight, radius);
+                        ctx.roundRect(boxX, boxY, c.boxWidth, c.boxHeight, radius);
                         ctx.fill();
 
-                        // Limpiamos la sombra para que el borde y el texto salgan nítidos
+                        // Limpiamos la sombra para los trazos y textos
                         ctx.shadowColor = 'transparent';
                         ctx.shadowBlur = 0;
 
@@ -1262,12 +1290,12 @@ function initIndividualCharts(filterSector) {
                         ctx.strokeStyle = '#f59e0b';
                         ctx.lineWidth = 1.2;
                         ctx.beginPath();
-                        ctx.roundRect(boxX, boxY, boxWidth, boxHeight, radius);
+                        ctx.roundRect(boxX, boxY, c.boxWidth, c.boxHeight, radius);
                         ctx.stroke();
 
-                        // Texto principal de la OP en tono amarillo brillante
+                        // Texto principal de la OP
                         ctx.fillStyle = '#f59e0b';
-                        ctx.fillText(textoEtiqueta, posX, boxY + 5);
+                        ctx.fillText(c.textoEtiqueta, c.posX, boxY + 4);
                     });
 
                     ctx.restore();
