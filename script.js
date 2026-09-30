@@ -45,7 +45,7 @@ function obtenerListaOpsHTML(opsString) {
         listaDeOps.forEach(opNum => {
             const nombreProducto = (window.mapaNombresOps && window.mapaNombresOps[opNum]) 
                 ? window.mapaNombresOps[opNum] 
-                : "Sin descripción en catálogo local" ;
+                : "Sin descripción en catálogo local";
 
             html += `
                 <div class="op-row-item" title="${nombreProducto}">
@@ -77,22 +77,19 @@ function obtenerRendimientoHTML(cantidadesPorUnidad) {
     let partes = [];
     // 1. Metros (MT)
     if (cantidadesPorUnidad["MT"] > 0) {
-        // Usamos .toLocaleString sin redondear prematuramente
         partes.push(`${cantidadesPorUnidad["MT"].toLocaleString('es-AR', {maximumFractionDigits: 0})} <span class="unit-badge" style="font-size: 0.85em; opacity: 0.8; margin-left: 2px; color: #f8cb38;">MT</span>`);
     }
 
     // 2. Unidades y Millares (UN + MIL)
-    // ELIMINAMOS Math.round aquí. Si 19.5 * 1000 = 19500, el resultado es exacto.
     let totalUnidades = (cantidadesPorUnidad["UN"] || 0) + ((cantidadesPorUnidad["MIL"] || 0) * 1000);
     
     if (totalUnidades > 0) {
-        // .toLocaleString ya maneja los puntos de miles correctamente (ej: 19.500)
         partes.push(`${totalUnidades.toLocaleString('es-AR', {maximumFractionDigits: 0})} <span class="unit-badge" style="font-size: 0.85em; opacity: 0.8; margin-left: 2px; color: #f8cb38;">UN</span>`);
     }
 
-    // 3. KG en Corte
+    // 3. KG en Corte (Corregido a badge "KG")
     if (cantidadesPorUnidad["KG"] > 0) {
-        partes.push(`${cantidadesPorUnidad["KG"].toLocaleString('es-AR', {maximumFractionDigits: 0})} <span class="unit-badge" style="font-size: 0.85em; opacity: 0.8; margin-left: 2px; color: #f8cb38;">UN</span>`);
+        partes.push(`${cantidadesPorUnidad["KG"].toLocaleString('es-AR', {maximumFractionDigits: 0})} <span class="unit-badge" style="font-size: 0.85em; opacity: 0.8; margin-left: 2px; color: #f8cb38;">KG</span>`);
     }
 
     // 4. Otras unidades
@@ -105,37 +102,39 @@ function obtenerRendimientoHTML(cantidadesPorUnidad) {
     return partes.length > 0 ? partes.join(" / ") : `—`;
 }
 
-document.addEventListener("DOMContentLoaded", async () => { // <-- Agregamos async acá
+document.addEventListener("DOMContentLoaded", async () => {
     initDatePicker();
     updateDateTime();
     setupTabs();
     
-    // CARGA CRÍTICA: Traemos el catálogo de OPs local antes de procesar cualquier cosa
     await cargarCatalogoOps(); 
     
-    // Verificamos si esta pestaña ya estaba activa consultando los datos
     const yaEstabaCargado = sessionStorage.getItem("panel_iniciado");
     
     if (yaEstabaCargado === "true") {
-        // Si el panel ya se había usado, mantiene los datos vivos
         fetchDashboardData();
     } else {
-        // Si la pestaña se abre de cero por primera vez, NO CARGA NADA.
         console.log("Panel en espera. Presione 'Actualizar' para iniciar el monitoreo.");
     }
     
-    // Al presionar el botón "Actualizar" a mano, marcamos que el panel ya inició el ciclo
-    document.getElementById("btn-refresh").addEventListener("click", () => {
-        
-        console.clear(); //LIMPIEZA DE CONSOLA
+    const btnRefresh = document.getElementById("btn-refresh");
+    if (btnRefresh) {
+        btnRefresh.addEventListener("click", () => {
+            console.clear();
+            sessionStorage.setItem("panel_iniciado", "true");
+            fetchDashboardData();
+        });
+    }
 
-        sessionStorage.setItem("panel_iniciado", "true");
-        fetchDashboardData();
-    });
+    const btnExport = document.getElementById('btn-export-pdf');
+    if (btnExport) {
+        btnExport.addEventListener('click', capturarPantallaAPDF);
+    }
 });
 
 function initDatePicker() {
     const datePicker = document.getElementById("production-date");
+    if (!datePicker) return;
     const today = new Date();
     
     const day = String(today.getDate()).padStart(2, '0');
@@ -148,52 +147,59 @@ function initDatePicker() {
 }
 
 function updateDateTime() {
+    const txtDate = document.getElementById("current-date");
+    if (!txtDate) return;
     const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
     const today = new Date();
-    document.getElementById("current-date").innerText = today.toLocaleDateString('es-AR', options);
+    txtDate.innerText = today.toLocaleDateString('es-AR', options);
 }
 
 function getSelectedDateRange() {
-    const dateInput = document.getElementById("production-date").value;
-    const [year, month, day] = dateInput.split('-').map(Number);
+    const dateInput = document.getElementById("production-date");
+    if (!dateInput || !dateInput.value) {
+        const today = new Date();
+        const year = today.getFullYear();
+        const month = today.getMonth();
+        const day = today.getDate();
+        window.currentLimites = {
+            estrictoInicio: new Date(year, month, day, 6, 0, 0).getTime(),
+            estrictoFin: new Date(year, month, day + 1, 5, 59, 59).getTime()
+        };
+        return {
+            fechaBase: new Date(year, month, day),
+            fechaFinStr: `${String(day + 1).padStart(2, '0')}/${String(month + 1).padStart(2, '0')}/${year} 05:59:59`
+        };
+    }
+
+    const [year, month, day] = dateInput.value.split('-').map(Number);
     
-    // Límites estrictos de la jornada de producción en Atiles (06:00 hs a 05:59 hs del día siguiente)
     window.currentLimites = {
         estrictoInicio: new Date(year, month - 1, day, 6, 0, 0).getTime(),
         estrictoFin: new Date(year, month - 1, day + 1, 5, 59, 59).getTime()
     };
 
-    // Devolvemos objetos Date puros para que fetchMachineData pueda calcular los deltas fácilmente
     const fechaSeleccionada = new Date(year, month - 1, day);
     const fechaFinConsulta = new Date(year, month - 1, day + 1);
 
     const endDay = String(fechaFinConsulta.getDate()).padStart(2, '0');
     const endMonth = String(fechaFinConsulta.getMonth() + 1).padStart(2, '0');
 
-    // Actualizamos el texto del filtro en la interfaz
     const startDayActual = String(fechaSeleccionada.getDate()).padStart(2, '0');
     const startMonthActual = String(fechaSeleccionada.getMonth() + 1).padStart(2, '0');
-    document.getElementById("time-range").innerText = `Filtro OP: ${startDayActual}/${startMonthActual} 06:00 hs al ${endDay}/${endMonth} 05:59 hs`;
+    
+    const timeRangeEl = document.getElementById("time-range");
+    if (timeRangeEl) {
+        timeRangeEl.innerText = `Filtro OP: ${startDayActual}/${startMonthActual} 06:00 hs al ${endDay}/${endMonth} 05:59 hs`;
+    }
 
-    // =========================================================================
-    // ACTUALIZACIÓN DE FECHA SELECCIONADA (EVITA EL BUG DEL USO HORARIO)
-    // =========================================================================
     const txtFechaActual = document.getElementById('current-date');
     if (txtFechaActual) {
-        // Forzamos la fecha a mediodía (12:00) antes de pedir el formato local.
-        // Esto previene que los navegadores resten horas por zona horaria y cambien el día de la semana.
         const fechaSegura = new Date(year, month - 1, day, 12, 0, 0);
-        
         const opciones = { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' };
         let fechaFormateada = fechaSegura.toLocaleDateString('es-AR', opciones);
-        
-        // Capitalizamos la primera letra (ej: "Lunes, 1 de junio de 2026")
         fechaFormateada = fechaFormateada.charAt(0).toUpperCase() + fechaFormateada.slice(1);
-        
-        // Pisamos el texto con el día seleccionado real
         txtFechaActual.innerText = fechaFormateada;
     }
-    // =========================================================================
 
     return {
         fechaBase: fechaSeleccionada,
@@ -216,20 +222,17 @@ async function fetchDashboardData() {
     currentData = {}; 
     hourlyProduction = Array(24).fill(0); 
 
-    // Limpiamos la lista flotante antes de empezar la nueva carga
     if (loadingText) loadingText.innerHTML = "";
 
     try {
         for (const sector of sectorsConfig) {
             console.log(`Cargando datos para el sector: ${sector.name} (ID: ${sector.id})...`);
             
-            // 1. Creamos la línea para este sector en la pantalla y la agregamos al contenedor
             let sectorLineId = `loading-line-${sector.id}`;
             if (loadingText) {
                 loadingText.innerHTML += `<div id="${sectorLineId}" class="loading-line">Actualizando datos de ${sector.name.toLowerCase()}...</div>`;
             }
             
-            // Variable para controlar si el sector falla
             let sectorConError = false;
 
             for (const machine of sector.machines) {
@@ -242,7 +245,6 @@ async function fetchDashboardData() {
                 }
             }
             
-            // 2. Cuando termina el sector, buscamos su línea y le clavamos el OK o ERROR con color
             const lineElement = document.getElementById(sectorLineId);
             if (lineElement) {
                 if (!sectorConError) {
@@ -252,12 +254,10 @@ async function fetchDashboardData() {
                 }
             }
 
-            // Mantenemos tus logs de consola intactos
             console.log(`%cSector ${sector.name} cargado completamente`, "color: #2ecc71; font-weight: bold;");
             console.log("-----------------------------------------");
         }
         
-        // Agregar un aviso final en la lista flotante antes de cerrar
         if (loadingText) {
             loadingText.innerHTML += `<div class="loading-line final" style="color: #00f2fe; font-weight: bold; margin-top: 10px;">Procesando totales...</div>`;
         }
@@ -268,13 +268,13 @@ async function fetchDashboardData() {
         console.log("Procesando totales Turnos...");
         actualizarIndicadoresTurnos();
         
-        const activeTab = document.querySelector(".tab-btn.active").dataset.sector;
+        const activeTabEl = document.querySelector(".tab-btn.active");
+        const activeTab = activeTabEl ? activeTabEl.dataset.sector : "all";
         renderDashboard(activeTab);
         initGlobalChart(); 
         
         console.log("%c=== TRABAJO COMPLETADO: TODO EL DASHBOARD ACTUALIZADO ===", "color: #00f2fe; font-weight: bold;");
         
-        // Dejamos un segundo de delay para que llegues a ver el reporte final con todos los OK en pantalla antes de ocultar el overlay
         await new Promise(resolve => setTimeout(resolve, 1200));
 
     } catch (err) {
@@ -286,13 +286,10 @@ async function fetchDashboardData() {
 }
 
 function parseIniflexDate(dateStr) {
-    // 1. Validaciones de seguridad (Esto evita que el script se rompa)
     if (typeof dateStr !== 'string' || dateStr.trim() === "") {
-        //console.warn("Fecha inválida recibida:", dateStr);
-        return 0; // O Date.now() si prefieres una fecha por defecto
+        return 0;
     }
 
-    // 2. Tu lógica original (que es correcta y eficiente)
     const partes = dateStr.split(/[\s/:\-]+/);
     if (partes.length >= 5) {
         if (partes[0].length === 2) {
@@ -301,7 +298,6 @@ function parseIniflexDate(dateStr) {
         return new Date(partes[0], partes[1] - 1, partes[2], partes[3], partes[4], partes[5] || 0).getTime();
     }
     
-    // 3. Fallback final
     return Date.parse(dateStr) || 0;
 }
 
@@ -311,17 +307,13 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
     myHeaders.append("Accept", "application/json");
     myHeaders.append("Authorization", "Bearer " + API_KEY);
 
-    // 1. Identificar a qué sector pertenece este recurso
     const idNumerico = Number(recursoId);
     const sectorAsociado = sectorsConfig.find(s => s.machines.some(m => m.id === idNumerico));
     const sectorId = sectorAsociado ? sectorAsociado.id : 0;
 
     let dataInicioCalculadaStr = "";
 
-    // 2. Aplicar estrategia de ventanas de red optimizada
     if (sectorId === 2 || sectorId === 3 || sectorId === 4) {
-        // SECTORES AUTOFLEX: Impresión (2), Laminado (3), Refile (4)
-        // Calculamos un colchón de 5 días hacia atrás desde la fecha seleccionada para capturar bobinas puente
         const fechaVariasHorasAtras = new Date(fechaBaseObj.getTime());
         fechaVariasHorasAtras.setDate(fechaVariasHorasAtras.getDate() - 5);
         
@@ -331,8 +323,6 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
         
         dataInicioCalculadaStr = `${backDay}/${backMonth}/${backYear} 06:00:00`;
     } else {
-        // SECTORES INIFLEX TRADICIONALES: Extrusión, Corte, Corte en Línea, Recuperadora
-        // Consulta ultra liviana: desde las 00:00:00 hs del mismo día elegido
         const startDay = String(fechaBaseObj.getDate()).padStart(2, '0');
         const startMonth = String(fechaBaseObj.getMonth() + 1).padStart(2, '0');
         const startYear = fechaBaseObj.getFullYear();
@@ -344,7 +334,7 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
         "tipoComando": "ASDCOMANDOJSONTMP",
         "grupoComando": "EXP_AP_PRODUCAO_V1",
         "empresa": 1,
-        "data_inicio": dataInicioCalculadaStr, // Rango dinámico según sector
+        "data_inicio": dataInicioCalculadaStr,
         "data_fim": dataFimStr,
         "recurso": recursoId
     };
@@ -372,24 +362,17 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
         const dataProd = resProd.ok ? await resProd.json() : [];
         const dataScrap = resScrap.ok ? await resScrap.json() : [];
 
-        // --- VALIDACIÓN INTEGRADA: PROD Y SCRAP ---
         let huboError = false;
         const ahora = new Date();
-        const VENTANA_GRACIA_MS = 20 * 60 * 1000; // 20 minutos en milisegundos
+        const VENTANA_GRACIA_MS = 20 * 60 * 1000;
 
-        // Función auxiliar para comparar fechas
         function esMuyReciente(fechaStr) {
             if (!fechaStr) return false;
-            // Asumiendo formato "DD/MM/YYYY HH:mm:ss" según tu JSON
             const partes = fechaStr.split(/[\/\s:]/); 
             const fechaRegistro = new Date(partes[2], partes[1] - 1, partes[0], partes[3], partes[4], partes[5]);
-            
             return (ahora - fechaRegistro) < VENTANA_GRACIA_MS;
         }
 
-        // -----------------------------------------------------------------
-        // DETECCIÓN DE CAMBIOS DE TRABAJO (Lógica validada)
-        // -----------------------------------------------------------------
         let opsExcluidas = [];
         try {
             const resExcluidas = await fetch('opsExcluidas.json'); 
@@ -400,7 +383,6 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             console.warn("No se pudo cargar el archivo de OPs excluidas, se continuará sin filtro.", e);
         }
 
-        // 1. Ordenamos ABSOLUTAMENTE TODOS los datos cronológicamente una sola vez
         const datosOrdenados = [...dataProd].sort((a, b) => {
             return new Date(parseIniflexDate(a.data_hora_fim || a.data_registro)) - 
                    new Date(parseIniflexDate(b.data_hora_fim || b.data_registro));
@@ -418,20 +400,11 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
                 const fechaCambioStr = itemAnterior.data_hora_fim || itemAnterior.data_registro;
                 const timestampCambio = parseIniflexDate(fechaCambioStr);
 
-                // Verificamos que el cambio esté dentro del rango estricto del turno
                 if (timestampCambio >= estrictoInicio && timestampCambio <= estrictoFin) {
-                    
-                    // REGLA CLAVE: 
-                    // Si la OP anterior está en la lista de exclusión, SÓLO permitimos registrar 
-                    // el salto si la OP actual es UNA OP VÁLIDA (que no esté excluida). 
-                    // Esto evita el parpadeo cruzado entre las OPs 1989 y 1903.
                     const anteriorEsExcluida = opsExcluidas.includes(Number(ultimaOP));
                     const actualEsExcluida = opsExcluidas.includes(opActual);
 
-                    // Si la anterior es excluida, solo queremos ver el cartel cuando salte a una OP productiva final
                     if (!anteriorEsExcluida || !actualEsExcluida) {
-                        
-                        // O si prefieres ocultar por completo las transiciones entre las excluidas entre sí:
                         if (!(anteriorEsExcluida && actualEsExcluida)) {
                             const dtCambio = new Date(timestampCambio);
                             const horaCambio = dtCambio.getHours();
@@ -442,7 +415,6 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
                                 ? globalLabels[indexCasillero] 
                                 : "06:00";
 
-                            // Evitamos duplicar un cartel exactamente en la misma hora
                             const yaExisteEnHora = misPuntosDeCambio.some(p => p.x === etiquetaX);
 
                             if (!yaExisteEnHora) {
@@ -458,12 +430,10 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             ultimaOP = opActual;
         });
 
-        // 1. Producción
         dataProd.forEach(item => {
             let esFallaProd = false;
             const horaRegistro = item.data_hora_fim || item.data_registro;
 
-            // Si el registro es de hace menos de 20 min, lo ignoramos (ventana de gracia)
             if (esMuyReciente(horaRegistro)) return; 
 
             if (Array.isArray(item.ap_lote) && item.ap_lote.length > 0) {
@@ -483,7 +453,6 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             if (esFallaProd) huboError = true;
         });
 
-        // 2. Scrap (Misma lógica)
         dataScrap.forEach(item => {
             let esFallaScrap = false;
             const horaRegistro = item.data_hora || item.data_hora_ini;
@@ -507,22 +476,18 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             if (esFallaScrap) huboError = true;
         });
 
-        // 3. Disparo
         if (huboError) {
-            document.getElementById('modalDatosIncorrectos').style.display = 'block';
+            const modalErr = document.getElementById('modalDatosIncorrectos');
+            if (modalErr) modalErr.style.display = 'block';
         }
 
         let totalProdKilos = 0;
         let listaOPs = new Set();
         let listaOperadores = new Set();
         let machineHourlyHistory = Array(24).fill(0);
-        // CORREGIDO: en vez de un solo número por hora (que mezclaba MIL/UN/KG sin distinguir),
-        // ahora cada casillero de hora guarda un objeto { "MIL": x, "UN": y, "KG": z, ... }
-        // para poder convertir cada unidad correctamente sin heurísticas de "valor chico".
         let machineHourlyVolumeByUnit = Array.from({ length: 24 }, () => ({}));
-        let machineHourlyScrapHistory = Array(24).fill(0);  // <-- Historial real de scrap por hora
+        let machineHourlyScrapHistory = Array(24).fill(0);
 
-        // 3. Procesamiento de Producción con Filtro por Cierre/Pesada
         let cantidadesAcumuladas = {}; 
 
         if (Array.isArray(dataProd) && dataProd.length > 0) {
@@ -536,7 +501,6 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
                         const pesoItem = (Number(item.peso_bruto) || Number(item.peso_neto) || Number(item.peso) || 0);
                         totalProdKilos += pesoItem;
                         
-                        // Ubicación exacta de la hora
                         const dtRef = new Date(timestampReferencia);
                         const horaRef = dtRef.getHours();
                         let indexCasillero = horaRef - 6;
@@ -558,8 +522,6 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
                                 }
                                 cantidadesAcumuladas[uni] += qtyItem;
                                 
-                                // Guardamos el volumen en su hora, separado por unidad real
-                                // (CORREGIDO: antes se sumaba todo junto sin distinguir MIL/UN/KG)
                                 if (indexCasillero >= 0 && indexCasillero < 24) {
                                     if (!machineHourlyVolumeByUnit[indexCasillero][uni]) {
                                         machineHourlyVolumeByUnit[indexCasillero][uni] = 0;
@@ -581,11 +543,9 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             });
         }
 
-        // 4. Procesamiento de Scrap REAL Hora por Hora
         let totalScrapKilos = 0;
         if (Array.isArray(dataScrap) && dataScrap.length > 0) {
             dataScrap.forEach(item => {
-                // Prioridad de fechas que envía la API de mermas
                 const fechaReferenciaStr = item.data_hora_fim || item.data_hora_ini || item.data_hora;
                 if (fechaReferenciaStr) {
                     const timestampScrap = parseIniflexDate(fechaReferenciaStr);
@@ -593,13 +553,11 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
                         const pesoScrap = (Number(item.peso) || 0);
                         totalScrapKilos += pesoScrap;
 
-                        // Calculamos la hora exacta en la que se registró la merma
                         const dtScrap = new Date(timestampScrap);
                         const horaScrap = dtScrap.getHours();
                         let indexCasilleroScrap = horaScrap - 6;
                         if (indexCasilleroScrap < 0) indexCasilleroScrap += 24;
 
-                        // Lo acumulamos en su casillero real del turno
                         if (indexCasilleroScrap >= 0 && indexCasilleroScrap < 24) {
                             machineHourlyScrapHistory[indexCasilleroScrap] += pesoScrap;
                         }
@@ -611,7 +569,6 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
         const totalProcesado = totalProdKilos + totalScrapKilos;
         const porcScrap = totalProcesado > 0 ? ((totalScrapKilos / totalProcesado) * 100).toFixed(1) : "0.0";
 
-        // Exportamos los tres historiales para que los lea el Render
         currentData[recursoId] = {
             production: totalProdKilos,
             quantities: cantidadesAcumuladas,
@@ -621,7 +578,7 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             ops: listaOPs.size > 0 ? Array.from(listaOPs).join(", ") : "Sin datos",
             hourlyHistory: machineHourlyHistory,
             hourlyVolumeByUnit: machineHourlyVolumeByUnit,
-            hourlyScrapHistory: machineHourlyScrapHistory, // <-- ENVIAMOS EL HISTORIAL REAL
+            hourlyScrapHistory: machineHourlyScrapHistory,
             puntosCambio: misPuntosDeCambio
         };
 
@@ -643,7 +600,6 @@ function calculateGlobalTotals() {
 
     const sectorTotals = {};
     sectorsConfig.forEach(sector => {
-        // Añadimos 'quantities' para consolidar los metros/unidades de todo el sector
         sectorTotals[sector.id] = { name: sector.name, production: 0, scrap: 0, quantities: {} };
     });
 
@@ -660,7 +616,6 @@ function calculateGlobalTotals() {
             secObj.production += machineData.production;
             secObj.scrap += machineData.scrap;
 
-            // CONSOLIDACIÓN EN LOTE DE RENDIMIENTO POR SECTOR
             if (machineData.quantities) {
                 Object.keys(machineData.quantities).forEach(uni => {
                     if (!secObj.quantities[uni]) {
@@ -677,43 +632,46 @@ function calculateGlobalTotals() {
         totalsContainer.innerHTML = ""; 
 
         Object.values(sectorTotals).forEach(sec => {
-                const secTotal = sec.production + sec.scrap;
-                const secPct = secTotal > 0 ? ((sec.scrap / secTotal) * 100).toFixed(1) : "0.0";
+            const secTotal = sec.production + sec.scrap;
+            const secPct = secTotal > 0 ? ((sec.scrap / secTotal) * 100).toFixed(1) : "0.0";
+            const rendimientoSectorHTML = obtenerRendimientoHTML(sec.quantities);
 
-                // Reutilizamos tu función para formatear el acumulado del sector de forma limpia
-                const rendimientoSectorHTML = obtenerRendimientoHTML(sec.quantities);
-
-                const card = document.createElement("div");
-                card.className = "sector-total-card";
-                card.innerHTML = `
-                    <div class="sector-name">TOTAL ${sec.name}</div>
-                    <div class="sector-stat">
-                        <span>Producción Peso:</span>
-                        <span class="sector-val-prod">${Math.round(sec.production).toLocaleString('es-AR')} kg</span>
-                    </div>
-                    <div class="sector-stat">
-                        <span>Volumen Total:</span>
-                        <span class="sector-val-qty" style="color: #f8cb38; font-weight: bold;">${rendimientoSectorHTML}</span>
-                    </div>
-                    <div class="sector-stat">
-                        <span>Scrap Sector:</span>
-                        <span class="sector-val-scrap">${Math.round(sec.scrap).toLocaleString('es-AR')} kg</span>
-                    </div>
-                    <div class="sector-stat">
-                        <span>% Scrap:</span>
-                        <span class="sector-val-pct">${secPct}%</span>
-                    </div>
-                `;
-                totalsContainer.appendChild(card);
+            const card = document.createElement("div");
+            card.className = "sector-total-card";
+            card.innerHTML = `
+                <div class="sector-name">TOTAL ${sec.name}</div>
+                <div class="sector-stat">
+                    <span>Producción Peso:</span>
+                    <span class="sector-val-prod">${Math.round(sec.production).toLocaleString('es-AR')} kg</span>
+                </div>
+                <div class="sector-stat">
+                    <span>Volumen Total:</span>
+                    <span class="sector-val-qty" style="color: #f8cb38; font-weight: bold;">${rendimientoSectorHTML}</span>
+                </div>
+                <div class="sector-stat">
+                    <span>Scrap Sector:</span>
+                    <span class="sector-val-scrap">${Math.round(sec.scrap).toLocaleString('es-AR')} kg</span>
+                </div>
+                <div class="sector-stat">
+                    <span>% Scrap:</span>
+                    <span class="sector-val-pct">${secPct}%</span>
+                </div>
+            `;
+            totalsContainer.appendChild(card);
         });
     }
 
     const globalTotal = totalProd + totalScrap;
     const globalScrapPercent = globalTotal > 0 ? ((totalScrap / globalTotal) * 100).toFixed(1) : "0.0";
 
-    document.getElementById("global-prod").innerHTML = `${totalProd.toLocaleString('es-AR', {minimumFractionDigits: 1, maximumFractionDigits: 1})} <span class="unit">kg</span>`;
-    document.getElementById("global-scrap").innerHTML = `${totalScrap.toLocaleString('es-AR', {minimumFractionDigits: 1, maximumFractionDigits: 1})} <span class="unit">kg</span>`;
-    document.getElementById("global-scrap-percentage").innerText = `${globalScrapPercent}%`;
+    const elGlobalProd = document.getElementById("global-prod");
+    if (elGlobalProd) elGlobalProd.innerHTML = `${totalProd.toLocaleString('es-AR', {minimumFractionDigits: 1, maximumFractionDigits: 1})} <span class="unit">kg</span>`;
+    
+    const elGlobalScrap = document.getElementById("global-scrap");
+    if (elGlobalScrap) elGlobalScrap.innerHTML = `${totalScrap.toLocaleString('es-AR', {minimumFractionDigits: 1, maximumFractionDigits: 1})} <span class="unit">kg</span>`;
+    
+    const elGlobalPct = document.getElementById("global-scrap-percentage");
+    if (elGlobalPct) elGlobalPct.innerText = `${globalScrapPercent}%`;
 }
 
 function actualizarIndicadoresTurnos() {
@@ -743,62 +701,47 @@ function actualizarIndicadoresTurnos() {
         }
     });
 
-    // Actualizar los recuadros
     for (let t in totals) {
         const p = totals[t].p;
         const s = totals[t].s;
         const pct = (p + s) > 0 ? ((s / (p + s)) * 100).toFixed(1) : "0.0";
 
-        // Usamos toLocaleString con maximumFractionDigits: 1 para mostrar el decimal
-        // Esto permite que '98.9' se vea '98,9' sin redondear a 99.
-        document.getElementById(`turno-${t}-prod`).innerText = p.toLocaleString('es-AR', {
-            minimumFractionDigits: 1, 
-            maximumFractionDigits: 1
-        });
+        const elProd = document.getElementById(`turno-${t}-prod`);
+        if (elProd) elProd.innerText = p.toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
         
-        document.getElementById(`turno-${t}-scrap`).innerText = s.toLocaleString('es-AR', {
-            minimumFractionDigits: 1, 
-            maximumFractionDigits: 1
-        });
+        const elScrap = document.getElementById(`turno-${t}-scrap`);
+        if (elScrap) elScrap.innerText = s.toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
         
-        document.getElementById(`turno-${t}-pct`).innerText = pct;
+        const elPct = document.getElementById(`turno-${t}-pct`);
+        if (elPct) elPct.innerText = pct;
     }
 }
 
-// Generador de degradados de fondo para turnos (Reutilizable para optimizar rendimiento)
 function createShiftsGradient(ctx, width) {
     const backgroundGradient = ctx.createLinearGradient(0, 0, width, 0);
-    // Turno Mañana: 0% al 35% -> Verde
     backgroundGradient.addColorStop(0, 'rgba(46, 204, 113, 0.12)');   
     backgroundGradient.addColorStop(0.35, 'rgba(46, 204, 113, 0.12)'); 
-    // Turno Tarde: 35% al 66.66% -> Azul
     backgroundGradient.addColorStop(0.35, 'rgba(52, 152, 219, 0.12)'); 
     backgroundGradient.addColorStop(0.6666, 'rgba(52, 152, 219, 0.12)'); 
-    // Turno Noche: 66.66% al 100% -> Rojo
     backgroundGradient.addColorStop(0.6666, 'rgba(231, 76, 60, 0.12)');  
     backgroundGradient.addColorStop(1, 'rgba(231, 76, 60, 0.12)');     
     return backgroundGradient;
 }
 
-// Plugin personalizado para pintar los fondos de los turnos de forma exacta
 const shiftsBackgroundPlugin = {
     id: 'shiftsBackground',
     beforeDraw: (chart) => {
         const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
-        
-        // Definimos los cortes exactos según los índices de las etiquetas (0 a 24)
-        // Índice 0 = 06:00, Índice 8 = 14:00, Índice 16 = 22:00, Índice 24 = 05:59
         const turnos = [
-            { startIdx: 0, endIdx: 8, color: 'rgba(60, 255, 141, 0.05)' },  // Mañana (Verde sutil)
-            { startIdx: 8, endIdx: 16, color: 'rgba(62, 178, 255, 0.05)' }, // Tarde (Azul sutil)
-            { startIdx: 16, endIdx: 24, color: 'rgba(255, 86, 68, 0.05)' }  // Noche (Rojo sutil)
+            { startIdx: 0, endIdx: 8, color: 'rgba(60, 255, 141, 0.05)' },
+            { startIdx: 8, endIdx: 16, color: 'rgba(62, 178, 255, 0.05)' },
+            { startIdx: 16, endIdx: 24, color: 'rgba(255, 86, 68, 0.05)' }
         ];
 
         ctx.save();
         turnos.forEach(turno => {
             const left = x.getPixelForValue(turno.startIdx);
             const right = x.getPixelForValue(turno.endIdx);
-            
             ctx.fillStyle = turno.color;
             ctx.fillRect(left, top, right - left, bottom - top);
         });
@@ -826,16 +769,12 @@ async function initGlobalChart() {
         console.warn("No se pudieron cargar los eventos de planta.", e);
     }
 
-    // =========================================================================
-    // EXTRACCIÓN DINÁMICA DE LA FECHA ACTIVA DEL INPUT
-    // =========================================================================
-    const dateInputVal = document.getElementById("production-date").value; // Viene en formato "YYYY-MM-DD"
+    const dateInputVal = document.getElementById("production-date").value;
     let fechaActualTurno = "";
     if (dateInputVal) {
         const [yyyy, mm, dd] = dateInputVal.split('-');
-        fechaActualTurno = `${dd}/${mm}/${yyyy}`; // Se transforma a "DD/MM/YYYY" para calzar con el JSON
+        fechaActualTurno = `${dd}/${mm}/${yyyy}`; 
     }
-    // =========================================================================
 
     // 2. Plugin para línea roja punteada y recuadro interno de mensajes
     const lineaRojaPlugin = {
@@ -850,7 +789,6 @@ async function initGlobalChart() {
                     if (xCoor !== undefined && !isNaN(xCoor)) {
                         ctx.save();
                         
-                        // Línea vertical roja intensa y punteada
                         ctx.beginPath();
                         ctx.lineWidth = 2;
                         ctx.strokeStyle = '#ff1a1a'; 
@@ -860,7 +798,6 @@ async function initGlobalChart() {
                         ctx.stroke();
                         ctx.setLineDash([]);         
 
-                        // Configuración del texto y la caja contenedora
                         ctx.font = 'bold 11px sans-serif';
                         const textMetrics = ctx.measureText(evento.mensaje);
                         const paddingX = 10;
@@ -892,6 +829,58 @@ async function initGlobalChart() {
                     }
                 }
             });
+        }
+    };
+
+    // 3. NUEVO PLUGIN LOCAL: Promedios de los turnos (Aislado de los gráficos individuales)
+    const promediosTurnoPlugin = {
+        id: 'promediosTurnoPlugin',
+        afterDraw(chart) {
+            const { ctx, chartArea: { top }, scales: { x } } = chart;
+            
+            // Calculamos la producción total para sacar el promedio por hora real
+            let sumManana = 0, sumTarde = 0, sumNoche = 0;
+            for (let i = 0; i < 8; i++) sumManana += hourlyProduction[i] || 0;
+            for (let i = 8; i < 16; i++) sumTarde += hourlyProduction[i] || 0;
+            for (let i = 16; i < 24; i++) sumNoche += hourlyProduction[i] || 0;
+
+            const turnos = [
+                { start: 0, end: 8, text: (sumManana / 8).toLocaleString('es-AR', {maximumFractionDigits: 0}) + ' kg/h', color: '#2ecc71' },
+                { start: 8, end: 16, text: (sumTarde / 8).toLocaleString('es-AR', {maximumFractionDigits: 0}) + ' kg/h', color: '#3498db' },
+                { start: 16, end: 24, text: (sumNoche / 8).toLocaleString('es-AR', {maximumFractionDigits: 0}) + ' kg/h', color: '#e74c3c' }
+            ];
+
+            ctx.save();
+            ctx.font = 'bold 15px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            turnos.forEach(t => {
+                const xStart = x.getPixelForValue(t.start);
+                const xEnd = x.getPixelForValue(t.end);
+                
+                if (xStart !== undefined && xEnd !== undefined && !isNaN(xStart) && !isNaN(xEnd)) {
+                    const xCenter = xStart + (xEnd - xStart) / 2;
+                    const yPos = top + 25;
+
+                    const textWidth = ctx.measureText(t.text).width;
+                    const boxWidth = textWidth + 20;
+                    const boxHeight = 24;
+
+                    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+                    ctx.beginPath();
+                    ctx.roundRect ? ctx.roundRect(xCenter - boxWidth/2, yPos - boxHeight/2, boxWidth, boxHeight, 4) : ctx.rect(xCenter - boxWidth/2, yPos - boxHeight/2, boxWidth, boxHeight);
+                    ctx.fill();
+
+                    ctx.strokeStyle = t.color;
+                    ctx.lineWidth = 1.2;
+                    ctx.stroke();
+
+                    ctx.fillStyle = t.color;
+                    ctx.fillText(t.text, xCenter, yPos);
+                }
+            });
+            ctx.restore();
         }
     };
 
@@ -952,12 +941,14 @@ async function initGlobalChart() {
                 }
             }
         },
-        plugins: [shiftsBackgroundPlugin, lineaRojaPlugin] 
+        // Inyectamos de forma segura los 3 plugins específicos para el dashboard global
+        plugins: [shiftsBackgroundPlugin, lineaRojaPlugin, promediosTurnoPlugin] 
     });
 }
 
 function renderDashboard(filterSector) {
     const container = document.getElementById("machines-container");
+    if (!container) return;
     container.innerHTML = "";
 
     Object.keys(individualChartsInstances).forEach(id => {
@@ -983,49 +974,35 @@ function renderDashboard(filterSector) {
             const data = currentData[machine.id] || { 
                 production: 0, quantities: {}, scrap: 0, percentage: "0.0", 
                 operadores: "—", ops: "—", hourlyHistory: Array(24).fill(0),
-                hourlyScrapHistory: Array(24).fill(0), hourlyVolumeByUnit: Array(24).fill(0)
+                hourlyScrapHistory: Array(24).fill(0), hourlyVolumeByUnit: Array(24).fill({})
             };
 
             const isNoSession = (data.production === 0 && data.scrap === 0);
             const sessionClass = isNoSession ? "machine-row no-session" : "machine-row";
-            
-            let opsHTML = `<span class="no-data-badge">Sin OPs</span>`;
-            if (!isNoSession && data.ops && data.ops !== "Sin datos" && data.ops !== "—") {
-                opsHTML = data.ops.split(", ").map(op => `<span class="op-chip">${op}</span>`).join("");
-            } else if (isNoSession) {
-                opsHTML = `<span class="no-data-badge">Sin Sesión</span>`;
-            }
 
             let operHTML = `<span class="no-data-badge">—</span>`;
             if (!isNoSession && data.operadores && data.operadores !== "Sin datos" && data.operadores !== "—") {
                 operHTML = data.operadores.split(", ").map(op => `<span class="user-chip">${op}</span>`).join("");
             }
 
-            const esElba4 = (machine.id == 509); //ESTA VARIABLE ES PARA CORREGIR ELBA 4 (ID 509) Y SU VOLUMEN DEBE DIVIDIRSE ENTRE 2
-            //const esHecce2 = (machine.id == 505); //ESTA VARIABLE ES PARA CORREGIR HECCE 2 (ID 505) Y SU VOLUMEN DEBE DIVIDIRSE ENTRE 2
+            const esElba4 = (machine.id == 509);
+            const esHecce2 = (machine.id == 505);
+            const esRudra1 = (machine.id == 501);
 
-            if (data.quantities) { ////////// ESTO DEBE SER ELIMINADO CUANDO SE HAGA LA CORRECCIÓN DE UNIDADES //////////
-                if (0 /*esElba4  || esHecce2*/) { 
-                    // Debemos iterar sobre las claves del objeto y dividir sus valores
-                    Object.keys(data.quantities).forEach(key => {
-                        data.quantities[key] = data.quantities[key] / 2;
-                    });
-                }
+            // Generamos una copia limpia para visualización sin mutar la fuente global (evita acumulativo al cambiar tabs)
+            const displayQuantities = {};
+            if (data.quantities) {
+                Object.keys(data.quantities).forEach(key => {
+                    displayQuantities[key] = (esRudra1 || esElba4 || esHecce2) ? (data.quantities[key] / 2) : data.quantities[key];
+                });
             }
 
-            const rendimientoHTML = obtenerRendimientoHTML(data.quantities);
+            const rendimientoHTML = obtenerRendimientoHTML(displayQuantities);
 
-            // =========================================================================
-            // LÓGICA DE CÁLCULO ADAPTADA (Conversión Inteligente + Corrector ELBA 4)
-            // =========================================================================
             let prodManana = 0; let prodTarde = 0; let prodNoche = 0;
             let volManana = 0;  let volTarde = 0;  let volNoche = 0;
             let scrapManana = 0; let scrapTarde = 0; let scrapNoche = 0;
 
-            // Identificar si la máquina requiere conversión de millares
-            const esMillar = data.quantities && Object.keys(data.quantities).map(u => u.trim().toUpperCase()).includes("MIL");
-
-            // 1. Sumamos producción
             if (data.hourlyHistory) {
                 for (let i = 0; i < 24; i++) {
                     let val = data.hourlyHistory[i];
@@ -1033,11 +1010,10 @@ function renderDashboard(filterSector) {
                 }
             }
 
-            // 2. Sumamos volumen con jerarquía de unidades
             const histVol = data.hourlyVolumeByUnit || Array(24).fill({});
             for (let i = 0; i < 24; i++) {
                 let volHora = 0;
-                const horaActual = histVol[i];
+                const horaActual = histVol[i] || {};
 
                 if (horaActual["MIL"] && horaActual["MIL"] > 0) {
                     volHora = horaActual["MIL"] * 1000;
@@ -1052,36 +1028,24 @@ function renderDashboard(filterSector) {
                 else volNoche += volHora;
             }
 
-            // 3. Sumamos scrap
             const histScrap = data.hourlyScrapHistory || Array(24).fill(0);
             for (let i = 0; i < 24; i++) {
                 let val = histScrap[i];
                 if (i < 8) scrapManana += val; else if (i < 16) scrapTarde += val; else scrapNoche += val;
             }
 
-            // =========================================================================
-            // CORRECCIÓN ESPECÍFICA PARA ELBA 4 (ID 509) Y HECCE 2 (ID 505)
-            // =========================================================================
-            if (0 /*esElba4  || esHecce2 */) {
+            if (esRudra1 || esElba4 || esHecce2) {
                 volManana = volManana / 2;
                 volTarde = volTarde / 2;
                 volNoche = volNoche / 2;
-                
-                // Si necesitas corregir también la propiedad general del objeto data 
-                // para que coincida con el total en la cabecera:
-                data.production = data.production; // KG no se toca
-            ////////// ESTO DEBE SER ELIMINADO CUANDO SE HAGA LA CORRECCIÓN DE UNIDADES //////////    
             }
 
-            // 1. Determinamos si la máquina está inactiva (cero producción y cero scrap)
             const tieneActividad = (prodManana + prodTarde + prodNoche > 0) || (scrapManana + scrapTarde + scrapNoche > 0);
 
             const row = document.createElement("div");
             row.className = sessionClass;
 
-            // 2. Renderizado condicional
             if (!tieneActividad) {
-                // Si no hay actividad, mostramos el mensaje simplificado
                 row.innerHTML = `
                     <div class="machine-data-cell" style="grid-column: span 2; display: flex; align-items: center; justify-content: center; padding: 40px; border: 1px dashed #ff1c1c; border-radius: 8px;">
                         <div style="text-align: center; color: #94a3b8; font-size: 1.2em; font-weight: bold;">
@@ -1183,7 +1147,6 @@ function renderDashboard(filterSector) {
     initIndividualCharts(filterSector);
 }
 
-// Inicializador en lote de los gráficos de cada máquina (Versión con Plugin de Turnos)
 function initIndividualCharts(filterSector) {
     sectorsConfig.forEach(sector => {
         if (filterSector !== "all" && sector.id.toString() !== filterSector) return;
@@ -1198,15 +1161,12 @@ function initIndividualCharts(filterSector) {
                 puntosCambio: [] 
             };
             
-            // Extendemos el historial para el cierre visual exacto
             const machineDataExtended = [...data.hourlyHistory, data.hourlyHistory[23]];
 
-            // Si ya existía un gráfico previo, lo destruimos
             if (individualChartsInstances[machine.id]) {
                 individualChartsInstances[machine.id].destroy();
             }
 
-            // Plugin para dibujar la línea vertical fina y carteles con control de superposición
             const verticalLinePlugin = {
                 id: 'verticalLinePlugin',
                 afterDraw: (chart) => {
@@ -1216,7 +1176,6 @@ function initIndividualCharts(filterSector) {
                     const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
                     ctx.save();
 
-                    // Pre-calculamos las posiciones y anchos para detectar colisiones
                     let cartelesCalculados = puntos.map(p => {
                         const posX = x.getPixelForValue(p.x);
                         const textoEtiqueta = p.opInfo.replace('Cambio de OP: ', '');
@@ -1229,71 +1188,66 @@ function initIndividualCharts(filterSector) {
                             textoEtiqueta,
                             boxWidth,
                             boxHeight,
-                            level: 0 // Nivel 0 = arriba, Nivel 1 = abajo (si chocan)
+                            level: 0
                         };
                     });
 
-                    // Ordenamos de izquierda a derecha por coordenada X
                     cartelesCalculados.sort((a, b) => a.posX - b.posX);
 
-                    // Lógica para alternar niveles si se superponen horizontalmente
                     for (let i = 1; i < cartelesCalculados.length; i++) {
                         const actual = cartelesCalculados[i];
                         const anterior = cartelesCalculados[i - 1];
 
-                        // Si la posición X del actual choca con el ancho del anterior + un margen de seguridad (10px)
                         if (actual.posX - (actual.boxWidth / 2) < (anterior.posX + (anterior.boxWidth / 2) + 10)) {
-                            // Alternamos el nivel vertical respecto al anterior para que no choquen
                             actual.level = anterior.level === 0 ? 1 : 0;
                         }
                     }
 
-                    // Dibujamos cada cartel con su posición ya validada
                     cartelesCalculados.forEach(c => {
-                        // 1. Línea vertical fina de punta a punta
                         ctx.beginPath();
                         ctx.moveTo(c.posX, top);
                         ctx.lineTo(c.posX, bottom);
-                        ctx.strokeStyle = '#f59e0b'; // Naranja industrial
+                        ctx.strokeStyle = '#f59e0b';
                         ctx.lineWidth = 1;          
                         ctx.setLineDash([3, 3]);    
                         ctx.stroke();
                         ctx.setLineDash([]);        
 
-                        // 2. Configuración de dimensiones y niveles
                         ctx.font = 'bold 12px sans-serif';
                         ctx.textAlign = 'center';
                         ctx.textBaseline = 'top';
 
                         const boxX = c.posX - (c.boxWidth / 2);
-                        // Si el nivel es 1, baja el cartel 24 píxeles para colocarlo debajo del primero
                         const boxY = c.level === 0 ? (top + 4) : (top + 26); 
                         const radius = 4;
 
-                        // Sombra sutil para efecto flotante
                         ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
                         ctx.shadowBlur = 6;
                         ctx.shadowOffsetX = 0;
                         ctx.shadowOffsetY = 2;
 
-                        // Fondo oscuro translúcido con esquinas redondeadas
                         ctx.fillStyle = 'rgba(0, 0, 0, 0.95)';
                         ctx.beginPath();
-                        ctx.roundRect(boxX, boxY, c.boxWidth, c.boxHeight, radius);
+                        if (ctx.roundRect) {
+                            ctx.roundRect(boxX, boxY, c.boxWidth, c.boxHeight, radius);
+                        } else {
+                            ctx.rect(boxX, boxY, c.boxWidth, c.boxHeight);
+                        }
                         ctx.fill();
 
-                        // Limpiamos la sombra para los trazos y textos
                         ctx.shadowColor = 'transparent';
                         ctx.shadowBlur = 0;
 
-                        // Borde naranja industrial elegante
                         ctx.strokeStyle = '#f59e0b';
                         ctx.lineWidth = 1.2;
                         ctx.beginPath();
-                        ctx.roundRect(boxX, boxY, c.boxWidth, c.boxHeight, radius);
+                        if (ctx.roundRect) {
+                            ctx.roundRect(boxX, boxY, c.boxWidth, c.boxHeight, radius);
+                        } else {
+                            ctx.rect(boxX, boxY, c.boxWidth, c.boxHeight);
+                        }
                         ctx.stroke();
 
-                        // Texto principal de la OP
                         ctx.fillStyle = '#f59e0b';
                         ctx.fillText(c.textoEtiqueta, c.posX, boxY + 4);
                     });
@@ -1352,7 +1306,6 @@ function initIndividualCharts(filterSector) {
                                 callback: v => v.toLocaleString('es-AR') + ' kg'
                             },
                             beginAtZero: true,
-                            // Calculamos el máximo real del gráfico y le sumamos un 15% extra de espacio arriba
                             suggestedMax: function(context) {
                                 const maxData = Math.max(...machineDataExtended, 0);
                                 return maxData === 0 ? 100 : maxData * 1.10;
@@ -1377,161 +1330,39 @@ function setupTabs() {
     });
 }
 
-// ==========================================
-// MÓDULO DE AUTO-ACTUALIZACIÓN INTELIGENTE
-// ==========================================
-
-(function() {
-    let countdownInterval = null;
-
-    // 1. Crear e inyectar el TIMER FLOTANTE (abajo a la derecha)
-    const timerFlotante = document.createElement("div");
-    timerFlotante.id = "timer-flotante-planta";
-    timerFlotante.innerHTML = `
-        <span class="timer-label">Actualización de Datos</span>
-        <span id="timer-reloj-cuenta">--:--</span>
-    `;
-    document.body.appendChild(timerFlotante);
-
-    // 2. Crear e inyectar el MODAL del conteo regresivo de 10s
-    const modal = document.createElement("div");
-    modal.id = "auto-refresh-modal";
-    modal.style.display = "none";
-    modal.innerHTML = `
-        <div class="refresh-modal-content">
-            <div class="refresh-spinner"></div>
-            <h2>ACTUALIZANDO DATOS DE LA PLANTA</h2>
-            <div id="refresh-countdown">20</div>
-        </div>
-    `;
-    document.body.appendChild(modal);
-
-    // Función del modal de los últimos 10 segundos
-    function iniciarCuentaRegresiva() {
-        let segundos = 10;
-        const countdownEl = document.getElementById("refresh-countdown");
-        
-        modal.style.display = "flex";
-        countdownEl.innerText = segundos;
-
-        countdownInterval = setInterval(() => {
-            segundos--;
-            countdownEl.innerText = segundos;
-
-            if (segundos <= 0) {
-                clearInterval(countdownInterval);
-                
-                // Ejecuta tu función de carga general o recarga la página
-                if (typeof tuFuncionDeCargaGeneral === "function") {
-                    tuFuncionDeCargaGeneral(); 
-                } else {
-                    location.reload(); 
-                }
-
-                setTimeout(() => {
-                    modal.style.display = "none";
-                }, 2000);
-            }
-        }, 1000);
-    }
-
-    // RELOJ PRINCIPAL: Corre cada 1 segundo
-    setInterval(() => {
-        const relojFlotanteEl = document.getElementById("timer-reloj-cuenta");
-
-        // --- VALIDACIÓN ESTRICTA POR FECHA SELECCIONADA ---
-        const selectorFecha = document.getElementById("production-date");
-        
-        if (selectorFecha) {
-            const fechaSeleccionada = selectorFecha.value; // Formato YYYY-MM-DD
-            
-            // Obtenemos la fecha de HOY en formato local estricto YYYY-MM-DD
-            const hoy = new Date();
-            const yyyy = hoy.getFullYear();
-            const mm = String(hoy.getMonth() + 1).padStart(2, '0');
-            const dd = String(hoy.getDate()).padStart(2, '0');
-            const hoyFormateado = `${yyyy}-${mm}-${dd}`;
-
-            // Si el usuario cambió de día para auditar (no es hoy), clavamos el freno de mano
-            if (fechaSeleccionada && fechaSeleccionada !== hoyFormateado) {
-                if (relojFlotanteEl) {
-                    relojFlotanteEl.innerText = "PAUSADO";
-                    relojFlotanteEl.style.color = "#ef4444"; // Rojo industrial de detención
-                }
-                return; // Corta la ejecución de este segundo. Evita el timer y el modal.
-            }
-        }
-
-        // --- SI ES HOY: RESTAURAMOS EL COLOR CIAN ORIGINAL ---
-        if (relojFlotanteEl) {
-            relojFlotanteEl.style.color = "#f8cb38"; 
-        }
-
-        const ahora = new Date();
-        const minutos = ahora.getMinutes();
-        const segundos = ahora.getSeconds();
-
-        // --- CÁLCULO DEL MINUTERO DECRECIENTE (Cada 20 min) ---
-        let restoMinutos = 19 - (minutos % 20);
-        let restoSegundos = 59 - segundos;
-
-        let minFormateado = restoMinutos.toString().padStart(2, '0');
-        let segFormateado = restoSegundos.toString().padStart(2, '0');
-
-        // Actualizamos el relojito flotante en pantalla
-        if (relojFlotanteEl) {
-            relojFlotanteEl.innerText = `${minFormateado}:${segFormateado}`;
-        }
-
-        // --- CONTROL DEL MODAL (10s antes del corte) ---
-        const minutosDeCorte = [19, 39, 59]; 
-        if (minutosDeCorte.includes(minutos) && segundos === 50) {
-            if (modal.style.display === "none") {
-                iniciarCuentaRegresiva();
-            }
-        }
-    }, 1000);
-})();
-
 // --- FUNCIÓN PARA DESCARGAR LA PÁGINA ACTUAL TAL CUAL SE VE EN PANTALLA ---
 function capturarPantallaAPDF() {
-    // Buscamos el contenedor principal de toda tu aplicación
     const contenedorApp = document.querySelector('.app-container');
     if (!contenedorApp) return;
 
-    // Capturamos la fecha seleccionada para usarla en el nombre del archivo
-    const fechaSeleccionada = document.getElementById("production-date").value || new Date().toISOString().split('T')[0];
+    const fechaSeleccionada = (document.getElementById("production-date") && document.getElementById("production-date").value) 
+        ? document.getElementById("production-date").value 
+        : new Date().toISOString().split('T')[0];
 
-    // Cambiamos temporalmente el cursor para avisar que está procesando los gráficos
     document.body.style.cursor = 'wait';
     const boton = document.getElementById('btn-export-pdf');
     if (boton) boton.disabled = true;
 
-    // Configuramos html2canvas para que clone el contenedor con alta calidad
     html2canvas(contenedorApp, {
-        scale: 2,             // Duplica la resolución para que los textos y gráficos no salgan pixelados
-        useCORS: true,        // Permite procesar recursos externos si los hubiera
-        backgroundColor: '#0f111a', // Forzamos el color de fondo oscuro original de Atiles
+        scale: 2,
+        useCORS: true,
+        backgroundColor: '#0f111a',
         logging: false
     }).then(canvas => {
         const imgData = canvas.toDataURL('image/png');
         
-        // Importamos jsPDF de sus módulos globales
         const { jsPDF } = window.jspdf;
         
-        // Calculamos dimensiones para que se adapte de forma proporcional a una hoja A4
         const pdf = new jsPDF('p', 'mm', 'a4');
-        const imgWidth = 210; // Ancho A4 en mm
-        const pageHeight = 295; // Alto A4 en mm
+        const imgWidth = 210;
+        const pageHeight = 295;
         const imgHeight = (canvas.height * imgWidth) / canvas.width;
         let heightLeft = imgHeight;
         let position = 0;
 
-        // Primera página
         pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight, undefined, 'FAST');
         heightLeft -= pageHeight;
 
-        // Si tu panel es muy largo y no entra en una sola hoja, genera páginas extra automáticamente
         while (heightLeft >= 0) {
             position = heightLeft - imgHeight;
             pdf.addPage();
@@ -1539,10 +1370,8 @@ function capturarPantallaAPDF() {
             heightLeft -= pageHeight;
         }
 
-        // Descarga el archivo con la identidad visual intacta
         pdf.save(`Panel_Iniflex_Captura_${fechaSeleccionada}.pdf`);
         
-        // Restauramos los controles
         document.body.style.cursor = 'default';
         if (boton) boton.disabled = false;
     }).catch(err => {
@@ -1551,6 +1380,3 @@ function capturarPantallaAPDF() {
         if (boton) boton.disabled = false;
     });
 }
-
-// Vinculamos la acción al botón de la cabecera
-document.getElementById('btn-export-pdf').addEventListener('click', capturarPantallaAPDF);

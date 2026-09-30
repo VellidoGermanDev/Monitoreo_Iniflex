@@ -1,7 +1,18 @@
-[
+[ 
   {
-    "fecha": "",
-    "hora": "",
-    "mensaje": ""
-  }
-]
+    "fecha": "06/08/2026",
+    "hora": "13:00",
+    "mensaje": "Baja de Tensión 13:30hs"
+  },
+  {
+    "fecha": "15/09/2026",
+    "hora": "06:00",
+    "mensaje": "Parada de planta por medidas de fuerza sindical. \nIngresando: TURNO MAÑANA: 2 operarios de Corte, \n1 Refilador y 1 auxiliar de impresión. / TURNO TARDE: 1 operario de corte" 
+  },
+  {
+    "fecha": "18/09/2026",
+    "hora": "12:00",
+    "mensaje": "12:35hs BAJA DE TENSIÓN" 
+  }   
+] 
+
