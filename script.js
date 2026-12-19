@@ -22,6 +22,40 @@ let individualChartsInstances = {}; // Almacena las instancias de los gráficos 
 // Variable global para guardar el mapa de OPs
 window.mapaNombresOps = {};
 
+// OPs excluidas: se carga UNA vez por actualización (antes se descargaba una vez por máquina)
+let opsExcluidasCache = [];
+const MAX_CONCURRENTES = 6; // máquinas consultadas en paralelo (cada una hace 2 pedidos); ajustable
+async function cargarOpsExcluidas() {
+    try {
+        const r = await fetch('opsExcluidas.json');
+        if (r.ok) opsExcluidasCache = (await r.json()).map(Number);
+    } catch (e) {
+        console.warn("No se pudo cargar el archivo de OPs excluidas, se continuará sin filtro.", e);
+    }
+}
+
+// Ejecuta fn sobre cada item con un máximo de 'limite' tareas simultáneas
+async function ejecutarConLimite(items, limite, fn) {
+    let i = 0;
+    const worker = async () => { while (i < items.length) await fn(items[i++]); };
+    await Promise.all(Array.from({ length: Math.min(limite, items.length) }, worker));
+}
+
+// Carga scripts pesados solo cuando se necesitan (html2canvas y jsPDF se piden al exportar)
+const _scriptsCargados = {};
+function cargarScript(url) {
+    if (!_scriptsCargados[url]) {
+        _scriptsCargados[url] = new Promise((ok, mal) => {
+            const s = document.createElement('script');
+            s.src = url;
+            s.onload = ok;
+            s.onerror = () => { delete _scriptsCargados[url]; mal(new Error('No se pudo cargar ' + url)); };
+            document.head.appendChild(s);
+        });
+    }
+    return _scriptsCargados[url];
+}
+
 // Función para leer el archivo ops.json local
 async function cargarCatalogoOps() {
     try {
@@ -225,38 +259,30 @@ async function fetchDashboardData() {
     if (loadingText) loadingText.innerHTML = "";
 
     try {
-        for (const sector of sectorsConfig) {
-            console.log(`Cargando datos para el sector: ${sector.name} (ID: ${sector.id})...`);
-            
-            let sectorLineId = `loading-line-${sector.id}`;
+        await cargarOpsExcluidas();
+
+        // Una línea de estado por sector; se completa cuando terminan todas sus máquinas
+        const pendientes = {}, conError = {}, tareas = [];
+        sectorsConfig.forEach(sector => {
+            pendientes[sector.id] = sector.machines.length;
             if (loadingText) {
-                loadingText.innerHTML += `<div id="${sectorLineId}" class="loading-line">Actualizando datos de ${sector.name.toLowerCase()}...</div>`;
+                loadingText.innerHTML += `<div id="loading-line-${sector.id}" class="loading-line">Actualizando datos de ${sector.name.toLowerCase()}...</div>`;
             }
-            
-            let sectorConError = false;
+            sector.machines.forEach(machine => tareas.push({ sector, machine }));
+        });
 
-            for (const machine of sector.machines) {
-                try {
-                    await fetchMachineData(machine.id, infoFechas.fechaBase, infoFechas.fechaFinStr);
-                    await delay(45); 
-                } catch (machErr) {
-                    console.error(`Error en máquina ${machine.id}:`, machErr);
-                    sectorConError = true;
+        await ejecutarConLimite(tareas, MAX_CONCURRENTES, async ({ sector, machine }) => {
+            const ok = await fetchMachineData(machine.id, infoFechas.fechaBase, infoFechas.fechaFinStr);
+            if (!ok) conError[sector.id] = true;
+            if (--pendientes[sector.id] === 0) {
+                const linea = document.getElementById(`loading-line-${sector.id}`);
+                if (linea) {
+                    linea.innerHTML = `Actualizando datos de ${sector.name.toLowerCase()}: ` + (conError[sector.id]
+                        ? '<span class="status-error" style="color: #e74c3c; font-weight: bold;">ERROR</span>'
+                        : '<span class="status-ok" style="color: #2ecc71; font-weight: bold;">OK</span>');
                 }
             }
-            
-            const lineElement = document.getElementById(sectorLineId);
-            if (lineElement) {
-                if (!sectorConError) {
-                    lineElement.innerHTML = `Actualizando datos de ${sector.name.toLowerCase()}: <span class="status-ok" style="color: #2ecc71; font-weight: bold;">OK</span>`;
-                } else {
-                    lineElement.innerHTML = `Actualizando datos de ${sector.name.toLowerCase()}: <span class="status-error" style="color: #e74c3c; font-weight: bold;">ERROR</span>`;
-                }
-            }
-
-            console.log(`%cSector ${sector.name} cargado completamente`, "color: #2ecc71; font-weight: bold;");
-            console.log("-----------------------------------------");
-        }
+        });
         
         if (loadingText) {
             loadingText.innerHTML += `<div class="loading-line final" style="color: #00f2fe; font-weight: bold; margin-top: 10px;">Procesando totales...</div>`;
@@ -275,8 +301,6 @@ async function fetchDashboardData() {
         
         console.log("%c=== TRABAJO COMPLETADO: TODO EL DASHBOARD ACTUALIZADO ===", "color: #00f2fe; font-weight: bold;");
         
-        await new Promise(resolve => setTimeout(resolve, 1200));
-
     } catch (err) {
         console.error("%cError crítico en la actualización general:", "color: #e74c3c; font-weight: bold;", err);
     } finally {
@@ -373,15 +397,7 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             return (ahora - fechaRegistro) < VENTANA_GRACIA_MS;
         }
 
-        let opsExcluidas = [];
-        try {
-            const resExcluidas = await fetch('opsExcluidas.json'); 
-            if (resExcluidas.ok) {
-                opsExcluidas = await resExcluidas.json();
-            }
-        } catch (e) {
-            console.warn("No se pudo cargar el archivo de OPs excluidas, se continuará sin filtro.", e);
-        }
+        const opsExcluidas = opsExcluidasCache;
 
         const datosOrdenados = [...dataProd].sort((a, b) => {
             return new Date(parseIniflexDate(a.data_hora_fim || a.data_registro)) - 
@@ -581,6 +597,7 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             hourlyScrapHistory: machineHourlyScrapHistory,
             puntosCambio: misPuntosDeCambio
         };
+        return true;
 
     } catch (error) {
         console.error(`Error consultando recurso ${recursoId}:`, error);
@@ -591,6 +608,7 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             hourlyVolumeByUnit: Array.from({ length: 24 }, () => ({})),
             hourlyScrapHistory: Array(24).fill(0)
         };
+        return false;
     }
 }
 
@@ -629,36 +647,44 @@ function calculateGlobalTotals() {
 
     const totalsContainer = document.getElementById("sector-totals-container");
     if (totalsContainer) {
-        totalsContainer.innerHTML = ""; 
-
-        Object.values(sectorTotals).forEach(sec => {
-            const secTotal = sec.production + sec.scrap;
-            const secPct = secTotal > 0 ? ((sec.scrap / secTotal) * 100).toFixed(1) : "0.0";
-            const rendimientoSectorHTML = obtenerRendimientoHTML(sec.quantities);
-
-            const card = document.createElement("div");
-            card.className = "sector-total-card";
-            card.innerHTML = `
-                <div class="sector-name">TOTAL ${sec.name}</div>
-                <div class="sector-stat">
-                    <span>Producción Peso:</span>
-                    <span class="sector-val-prod">${Math.round(sec.production).toLocaleString('es-AR')} kg</span>
-                </div>
-                <div class="sector-stat">
-                    <span>Volumen Total:</span>
-                    <span class="sector-val-qty" style="color: #f8cb38; font-weight: bold;">${rendimientoSectorHTML}</span>
-                </div>
-                <div class="sector-stat">
-                    <span>Scrap Sector:</span>
-                    <span class="sector-val-scrap">${Math.round(sec.scrap).toLocaleString('es-AR')} kg</span>
-                </div>
-                <div class="sector-stat">
-                    <span>% Scrap:</span>
-                    <span class="sector-val-pct">${secPct}%</span>
-                </div>
-            `;
-            totalsContainer.appendChild(card);
-        });
+        const fmt = v => Math.round(v).toLocaleString('es-AR');
+        const secs = Object.entries(sectorTotals);
+        const qtyTotal = {};
+        secs.forEach(([, sec]) => Object.keys(sec.quantities).forEach(u => { qtyTotal[u] = (qtyTotal[u] || 0) + sec.quantities[u]; }));
+        const activasDe = id => {
+            const cfg = sectorsConfig.find(s => String(s.id) === String(id));
+            return cfg ? [cfg.machines.filter(m => currentData[m.id] && currentData[m.id].production > 0).length, cfg.machines.length] : [0, 0];
+        };
+        const filas = secs.map(([id, sec]) => {
+            const tot = sec.production + sec.scrap;
+            const pct = tot > 0 ? (sec.scrap / tot) * 100 : 0;
+            const share = totalProd > 0 ? (sec.production / totalProd) * 100 : 0;
+            const [act, cant] = activasDe(id);
+            return `<tr>
+                <td class="st-nombre">${sec.name}</td>
+                <td class="st-prod"><div class="st-prod-row"><span class="sector-val-prod">${fmt(sec.production)} kg</span><span class="st-share">${share.toFixed(0)}%</span></div><div class="st-barra"><div style="width:${share.toFixed(1)}%"></div></div></td>
+                <td class="sector-val-qty" style="color: #f8cb38; font-weight: bold;">${obtenerRendimientoHTML(sec.quantities)}</td>
+                <td class="sector-val-scrap">${fmt(sec.scrap)} kg</td>
+                <td class="sector-val-pct">${pct.toFixed(1)}%</td>
+                <td class="st-act">${act} / ${cant}</td>
+            </tr>`;
+        }).join('');
+        const totScrapPct = (totalProd + totalScrap) > 0 ? (totalScrap / (totalProd + totalScrap)) * 100 : 0;
+        const [actT, cantT] = secs.reduce((acc, [id]) => { const [x, y] = activasDe(id); return [acc[0] + x, acc[1] + y]; }, [0, 0]);
+        totalsContainer.innerHTML = `
+            <table class="tabla-sectores">
+                <caption>Consolidado por sector</caption>
+                <thead><tr><th>Sector</th><th>Producción</th><th>Mts/Bls</th><th>Scrap</th><th>% Scrap</th><th>En marcha</th></tr></thead>
+                <tbody>${filas}</tbody>
+                <tfoot><tr class="st-total">
+                    <td class="st-nombre">Total planta</td>
+                    <td class="sector-val-prod">${fmt(totalProd)} kg</td>
+                    <td class="sector-val-qty" style="color: #f8cb38; font-weight: bold;">${obtenerRendimientoHTML(qtyTotal)}</td>
+                    <td class="sector-val-scrap">${fmt(totalScrap)} kg</td>
+                    <td class="sector-val-pct">${totScrapPct.toFixed(1)}%</td>
+                    <td class="st-act">${actT} / ${cantT}</td>
+                </tr></tfoot>
+            </table>`;
     }
 
     const globalTotal = totalProd + totalScrap;
@@ -672,6 +698,16 @@ function calculateGlobalTotals() {
     
     const elGlobalPct = document.getElementById("global-scrap-percentage");
     if (elGlobalPct) elGlobalPct.innerText = `${globalScrapPercent}%`;
+
+    const maquinasTotal = sectorsConfig.reduce((n, s) => n + s.machines.length, 0);
+    const maquinasActivas = Object.values(currentData).filter(d => d.production > 0).length;
+    const secsLista = Object.values(sectorTotals);
+    const mayorScrap = secsLista.slice().sort((x, y) => y.scrap - x.scrap)[0];
+    const mayorPct = secsLista.map(s => ({ name: s.name, pct: (s.production + s.scrap) > 0 ? s.scrap / (s.production + s.scrap) * 100 : 0 })).sort((x, y) => y.pct - x.pct)[0];
+    const setSub = (id, txt) => { const el = document.getElementById(id); if (el) el.innerText = txt; };
+    setSub('global-prod-sub', `${maquinasActivas} de ${maquinasTotal} máquinas con producción`);
+    setSub('global-scrap-sub', mayorScrap && mayorScrap.scrap > 0 ? `Mayor aporte: ${mayorScrap.name} · ${Math.round(mayorScrap.scrap)} kg (${totalScrap > 0 ? Math.round(mayorScrap.scrap / totalScrap * 100) : 0}%)` : 'Sin scrap registrado');
+    setSub('global-pct-sub', mayorPct && mayorPct.pct > 0 ? `Más alto: ${mayorPct.name} · ${mayorPct.pct.toFixed(1)}%` : 'Sin scrap registrado');
 }
 
 function actualizarIndicadoresTurnos() {
@@ -701,6 +737,7 @@ function actualizarIndicadoresTurnos() {
         }
     });
 
+    const totalDia = totals.mañana.p + totals.tarde.p + totals.noche.p;
     for (let t in totals) {
         const p = totals[t].p;
         const s = totals[t].s;
@@ -714,6 +751,12 @@ function actualizarIndicadoresTurnos() {
         
         const elPct = document.getElementById(`turno-${t}-pct`);
         if (elPct) elPct.innerText = pct;
+
+        const share = totalDia > 0 ? (p / totalDia) * 100 : 0;
+        const elShare = document.getElementById(`turno-${t}-share`);
+        if (elShare) elShare.innerText = `${share.toFixed(0)}% de la producción del día`;
+        const elBar = document.getElementById(`turno-${t}-barra`);
+        if (elBar) elBar.style.width = `${share.toFixed(1)}%`;
     }
 }
 
@@ -763,7 +806,10 @@ async function initGlobalChart() {
     try {
         const resEventos = await fetch('eventosPlanta.json');
         if (resEventos.ok) {
-            eventosPlanta = await resEventos.json();
+            eventosPlanta = (await resEventos.json()).map(e => {
+                const msg = String(e.mensaje || '').replace(/\s*\n\s*/g, ' ');
+                return { ...e, mensaje: msg.length > 60 ? msg.slice(0, 59) + '…' : msg };
+            });
         }
     } catch (e) {
         console.warn("No se pudieron cargar los eventos de planta.", e);
@@ -784,7 +830,8 @@ async function initGlobalChart() {
             
             eventosPlanta.forEach(evento => {
                 if (evento.fecha.trim() === fechaActualTurno.trim()) {
-                    const xCoor = x.getPixelForValue(evento.hora);
+                    const iEv = globalLabels.findIndex(l => l.slice(0, 2) === String(evento.hora).trim().slice(0, 2));
+                    const xCoor = iEv >= 0 ? x.getPixelForValue(iEv) : NaN;
 
                     if (xCoor !== undefined && !isNaN(xCoor)) {
                         ctx.save();
@@ -832,60 +879,81 @@ async function initGlobalChart() {
         }
     };
 
-    // 3. NUEVO PLUGIN LOCAL: Promedios de los turnos (Aislado de los gráficos individuales)
-    const promediosTurnoPlugin = {
-        id: 'promediosTurnoPlugin',
-        afterDraw(chart) {
-            const { ctx, chartArea: { top }, scales: { x } } = chart;
-            
-            // Calculamos la producción total para sacar el promedio por hora real
-            let sumManana = 0, sumTarde = 0, sumNoche = 0;
-            for (let i = 0; i < 8; i++) sumManana += hourlyProduction[i] || 0;
-            for (let i = 8; i < 16; i++) sumTarde += hourlyProduction[i] || 0;
-            for (let i = 16; i < 24; i++) sumNoche += hourlyProduction[i] || 0;
+    // 3. Promedios por turno: chips arriba del gráfico + línea punteada dentro de cada turno
+    const fmt0 = v => Number(v).toLocaleString('es-AR', { maximumFractionDigits: 0 });
+    const promHoras = (i0, i1) => { let s = 0; for (let i = i0; i < i1; i++) s += hourlyProduction[i] || 0; return s / (i1 - i0); };
+    const turnosG = [
+        { nombre: 'Mañana', ini: 0, fin: 8, fondo: '#111d20', texto: '#2ecc71', prom: promHoras(0, 8) },
+        { nombre: 'Tarde', ini: 8, fin: 16, fondo: '#111926', texto: '#3498db', prom: promHoras(8, 16) },
+        { nombre: 'Noche', ini: 16, fin: 24, fondo: '#1b141c', texto: '#e74c3c', prom: promHoras(16, 24) }
+    ];
+    const iPico = hourlyProduction.indexOf(Math.max(...hourlyProduction));
+    const chipsEl = document.getElementById('prom-global');
+    if (chipsEl) {
+        chipsEl.innerHTML = '<span class="prom-titulo">Promedio por turno</span>'
+            + turnosG.map(t => `<span class="prom-chip" style="border-color:${t.texto};color:${t.texto};background:${t.fondo};"><b>${fmt0(t.prom)}</b> kg/h · ${t.nombre}</span>`).join('')
+            + `<span class="prom-chip"><b>${fmt0(promHoras(0, 24))}</b> kg/h · Día</span>`
+            + (hourlyProduction[iPico] > 0 ? `<span class="prom-chip prom-ambar">Pico <b>${fmt0(hourlyProduction[iPico])}</b> kg/h · ${globalLabels[iPico]} hs</span>` : '');
+    }
 
-            const turnos = [
-                { start: 0, end: 8, text: (sumManana / 8).toLocaleString('es-AR', {maximumFractionDigits: 0}) + ' kg/h', color: '#2ecc71' },
-                { start: 8, end: 16, text: (sumTarde / 8).toLocaleString('es-AR', {maximumFractionDigits: 0}) + ' kg/h', color: '#3498db' },
-                { start: 16, end: 24, text: (sumNoche / 8).toLocaleString('es-AR', {maximumFractionDigits: 0}) + ' kg/h', color: '#e74c3c' }
-            ];
-
+    const bandasGlobal = {
+        id: 'bandasGlobal',
+        beforeDraw(chart) {
+            const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
             ctx.save();
-            ctx.font = 'bold 15px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-
-            turnos.forEach(t => {
-                const xStart = x.getPixelForValue(t.start);
-                const xEnd = x.getPixelForValue(t.end);
-                
-                if (xStart !== undefined && xEnd !== undefined && !isNaN(xStart) && !isNaN(xEnd)) {
-                    const xCenter = xStart + (xEnd - xStart) / 2;
-                    const yPos = top + 25;
-
-                    const textWidth = ctx.measureText(t.text).width;
-                    const boxWidth = textWidth + 20;
-                    const boxHeight = 24;
-
-                    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-                    ctx.beginPath();
-                    ctx.roundRect ? ctx.roundRect(xCenter - boxWidth/2, yPos - boxHeight/2, boxWidth, boxHeight, 4) : ctx.rect(xCenter - boxWidth/2, yPos - boxHeight/2, boxWidth, boxHeight);
-                    ctx.fill();
-
-                    ctx.strokeStyle = t.color;
-                    ctx.lineWidth = 1.2;
-                    ctx.stroke();
-
-                    ctx.fillStyle = t.color;
-                    ctx.fillText(t.text, xCenter, yPos);
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = '11px sans-serif';
+            turnosG.forEach((t, k) => {
+                const x0 = x.getPixelForValue(t.ini), x1 = x.getPixelForValue(t.fin);
+                ctx.fillStyle = t.fondo; ctx.fillRect(x0, top, x1 - x0, bottom - top);
+                ctx.fillStyle = t.texto; ctx.fillText(t.nombre, (x0 + x1) / 2, top - 11);
+                if (k > 0) {
+                    ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.setLineDash([2, 4]);
+                    ctx.beginPath(); ctx.moveTo(x0, top); ctx.lineTo(x0, bottom); ctx.stroke(); ctx.setLineDash([]);
                 }
             });
             ctx.restore();
         }
     };
 
-    const chartDataExtended = [...hourlyProduction, hourlyProduction[23]];
+    const lineasProm = {
+        id: 'lineasProm',
+        afterDraw(chart) {
+            const { ctx, scales: { x, y } } = chart;
+            ctx.save();
+            turnosG.forEach(t => {
+                if (t.prom <= 0) return;
+                const py = y.getPixelForValue(t.prom);
+                const x0 = x.getPixelForValue(t.ini), x1 = x.getPixelForValue(t.fin);
+                ctx.setLineDash([7, 5]); ctx.lineWidth = 1.4; ctx.globalAlpha = 0.85; ctx.strokeStyle = t.texto;
+                ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(x1, py); ctx.stroke();
+                ctx.setLineDash([]); ctx.globalAlpha = 1;
+                ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.lineJoin = 'round';
+                ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.strokeText('Promedio', x0 + 8, py - 5);
+                ctx.fillStyle = t.texto; ctx.fillText('Promedio', x0 + 8, py - 5);
+            });
+            ctx.restore();
+        }
+    };
 
+    const puntoPico = {
+        id: 'puntoPico',
+        afterDatasetsDraw(chart) {
+            if (!(hourlyProduction[iPico] > 0)) return;
+            const { ctx, scales: { x, y } } = chart;
+            const px = x.getPixelForValue(iPico), py = y.getPixelForValue(hourlyProduction[iPico]);
+            ctx.save();
+            ctx.fillStyle = 'rgba(248,203,56,0.25)'; ctx.beginPath(); ctx.arc(px, py, 14, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#f8cb38'; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.5;
+            ctx.beginPath(); ctx.arc(px, py, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            ctx.restore();
+        }
+    };
+
+    const scrapGlobal = Array(24).fill(0);
+    Object.values(currentData).forEach(d => (d.hourlyScrapHistory || []).forEach((v, i) => { if (i < 24) scrapGlobal[i] += Number(v) || 0; }));
+    const scrapGlobalExt = [...scrapGlobal, scrapGlobal[23]];
+
+    const chartDataExtended = [...hourlyProduction, hourlyProduction[23]];
     const maxProd = Math.max(...chartDataExtended, 0);
     const suggestedMaxY = maxProd > 0 ? maxProd * 1.10 : 1000;
 
@@ -895,54 +963,75 @@ async function initGlobalChart() {
             labels: globalLabels,
             datasets: [{
                 label: 'Producción Total Planta (kg/h)',
-                data: chartDataExtended, 
-                borderColor: '#00f2fe', 
-                backgroundColor: 'rgba(0, 242, 254, 0.06)', 
-                borderWidth: 2, 
-                tension: 0.35, 
-                pointBackgroundColor: '#00f2fe',
-                pointRadius: 2.5, 
-                pointHoverRadius: 8, 
-                fill: true
+                data: chartDataExtended,
+                borderColor: '#00f2fe',
+                borderWidth: 2.2,
+                cubicInterpolationMode: 'monotone',
+                pointRadius: 0,
+                pointHoverRadius: 6,
+                pointHoverBackgroundColor: '#00f2fe',
+                fill: true,
+                backgroundColor: c => {
+                    const a = c.chart.chartArea;
+                    if (!a) return 'rgba(0,242,254,0.1)';
+                    const gr = c.chart.ctx.createLinearGradient(0, a.top, 0, a.bottom);
+                    gr.addColorStop(0, 'rgba(0,242,254,0.32)'); gr.addColorStop(1, 'rgba(0,242,254,0.02)');
+                    return gr;
+                }
+            }, {
+                label: 'Scrap Total Planta (kg/h, eje derecho)',
+                data: scrapGlobalExt,
+                borderColor: '#ef4444',
+                borderWidth: 1.8,
+                cubicInterpolationMode: 'monotone',
+                pointRadius: 0,
+                pointHoverRadius: 5,
+                fill: false,
+                yAxisID: 'y1'
             }]
         },
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            animation: false,
+            layout: { padding: { top: 22 } },
+            interaction: { mode: 'index', intersect: false },
             plugins: {
-                legend: { display: true, labels: { color: '#ffffff', font: { size: 12 } } },
+                legend: { position: 'bottom', labels: { color: '#ffffff', font: { size: 12 }, usePointStyle: true, padding: 14 } },
                 tooltip: {
                     backgroundColor: '#000000',
                     titleColor: '#00f2fe',
                     bodyFont: { size: 13 },
+                    padding: 10,
                     callbacks: {
+                        title: it => { const i = Math.min(it[0].dataIndex, 23); const hh = globalLabels[i].slice(0, 2); return `${hh}:00 a ${hh}:59 hs`; },
                         label: function(context) {
                             let index = context.dataIndex > 23 ? 23 : context.dataIndex;
                             let turnoInfo = index < 8 ? " (T. Mañana)" : (index < 16 ? " (T. Tarde)" : " (T. Noche)");
-                            return ` ${context.parsed.y.toLocaleString('es-AR', {maximumFractionDigits: 1})} kg${turnoInfo}`;
+                            return ` ${context.dataset.label.split(' (')[0]}: ${context.parsed.y.toLocaleString('es-AR', {maximumFractionDigits: 1})} kg${turnoInfo}`;
                         }
                     }
                 }
             },
             scales: {
-                x: { 
-                    grid: { color: '#222' }, 
-                    ticks: { color: '#888', font: { size: 11 } } 
+                x: {
+                    grid: { color: 'rgba(255,255,255,0.05)' },
+                    ticks: { color: '#a8b3c7', font: { size: 11 } }
                 },
-                y: { 
-                    grid: { color: '#222' }, 
-                    ticks: { 
-                        color: '#888', 
-                        font: { size: 11 },
-                        callback: v => v.toLocaleString('es-AR') + ' kg' 
-                    }, 
+                y: {
+                    grid: { color: 'rgba(255,255,255,0.08)' },
+                    ticks: { color: '#a8b3c7', font: { size: 11 }, callback: v => v.toLocaleString('es-AR') + ' kg' },
                     beginAtZero: true,
-                    suggestedMax: suggestedMaxY 
+                    suggestedMax: suggestedMaxY
+                },
+                y1: {
+                    position: 'right', beginAtZero: true, suggestedMax: Math.max(...scrapGlobalExt, 1) * 3,
+                    grid: { drawOnChartArea: false },
+                    ticks: { color: '#f87171', font: { size: 11 }, maxTicksLimit: 4, callback: v => v.toLocaleString('es-AR') + ' kg' }
                 }
             }
         },
-        // Inyectamos de forma segura los 3 plugins específicos para el dashboard global
-        plugins: [shiftsBackgroundPlugin, lineaRojaPlugin, promediosTurnoPlugin] 
+        plugins: [bandasGlobal, lineaRojaPlugin, lineasProm, puntoPico]
     });
 }
 
@@ -987,13 +1076,14 @@ function renderDashboard(filterSector) {
 
             const esElba4 = (machine.id == 509);
             const esHecce2 = (machine.id == 505);
-            const esRudra1 = (machine.id == 501);
+            const esElba5 = (machine.id == 510);
+            //const esRudra1 = (machine.id == 501);
 
             // Generamos una copia limpia para visualización sin mutar la fuente global (evita acumulativo al cambiar tabs)
             const displayQuantities = {};
             if (data.quantities) {
                 Object.keys(data.quantities).forEach(key => {
-                    displayQuantities[key] = (esRudra1 || esElba4 || esHecce2) ? (data.quantities[key] / 2) : data.quantities[key];
+                    displayQuantities[key] = (esHecce2 || esElba4 || esElba5) ? (data.quantities[key] / 2) : data.quantities[key];
                 });
             }
 
@@ -1034,10 +1124,10 @@ function renderDashboard(filterSector) {
                 if (i < 8) scrapManana += val; else if (i < 16) scrapTarde += val; else scrapNoche += val;
             }
 
-            if (esRudra1 || esElba4 || esHecce2) {
-                volManana = volManana / 2;
-                volTarde = volTarde / 2;
-                volNoche = volNoche / 2;
+            if (/*esHecce2*/ esElba4 /* || esElba5  */) {
+                volManana = volManana / 1;
+                volTarde = volTarde / 1;
+                volNoche = volNoche / 1;
             }
 
             const tieneActividad = (prodManana + prodTarde + prodNoche > 0) || (scrapManana + scrapTarde + scrapNoche > 0);
@@ -1046,17 +1136,22 @@ function renderDashboard(filterSector) {
             row.className = sessionClass;
 
             if (!tieneActividad) {
+                // 1. Reseteamos la altura y el grid del contenedor padre (row)
+                row.style.minHeight = 'auto';
+                row.style.height = 'auto';
+                row.style.gridTemplateColumns = '1fr';
+                row.style.padding = '0';
+                row.style.marginBottom = '10px';
+
+                // 2. Insertamos la barra compacta
                 row.innerHTML = `
-                    <div class="machine-data-cell" style="grid-column: span 2; display: flex; align-items: center; justify-content: center; padding: 40px; border: 1px dashed #ff1c1c; border-radius: 8px;">
-                        <div style="text-align: center; color: #94a3b8; font-size: 1.2em; font-weight: bold;">
-                            <i class="fas fa-power-off" style="display: block; margin-bottom: 10px; font-size: 2em; opacity: 0.5;"></i>
-                            ${machine.name}
+                    <div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 18px; background: rgba(239, 68, 68, 0.04); border: 1px dashed rgba(239, 68, 68, 0.35); border-radius: 8px; width: 100%; box-sizing: border-box;">
+                        <div style="display: flex; align-items: center; gap: 10px; color: #94a3b8; font-size: 0.9rem; font-weight: bold;">
+                            <i class="fas fa-power-off" style="color: #ef4444; font-size: 0.95rem;"></i>
+                            <span>${machine.name}</span>
+                            <span style="font-family: monospace; font-size: 0.75rem;">(ID ${machine.id})</span>
                         </div>
-                    </div>
-                    <div class="machine-chart-cell" style="grid-column: span 2; display: flex; align-items: center; justify-content: center; padding: 40px; border: 1px dashed #ff1c1c; border-radius: 8px;">
-                        <div style="text-align: center; color: #94a3b8; font-size: 1.2em; font-weight: bold;">
-                            SIN PRODUCCIÓN
-                        </div>
+                        <span style="color: #64748b; font-size: 0.78rem; font-weight: bold; letter-spacing: 0.5px;">SIN PRODUCCIÓN</span>
                     </div>
                 `;
             } else {
@@ -1069,7 +1164,7 @@ function renderDashboard(filterSector) {
                     
                     <div class="machine-history-container">
                         <div class="history-section">
-                            <span class="history-label">OPs Procesadas</span>
+                            <span class="history-label">ORDENES DE PRODUCCIÓN</span>
                             ${obtenerListaOpsHTML(data.ops)}
                         </div>
                         <div class="history-section">
@@ -1162,6 +1257,8 @@ function initIndividualCharts(filterSector) {
             };
             
             const machineDataExtended = [...data.hourlyHistory, data.hourlyHistory[23]];
+            const scrapHist = data.hourlyScrapHistory || Array(24).fill(0);
+            const scrapExt = [...scrapHist, scrapHist[23] || 0];
 
             if (individualChartsInstances[machine.id]) {
                 individualChartsInstances[machine.id].destroy();
@@ -1272,12 +1369,24 @@ function initIndividualCharts(filterSector) {
                             pointRadius: 1.5,
                             pointHoverRadius: 5,
                             fill: true
+                        },
+                        {
+                            label: 'Scrap (kg/h)',
+                            data: scrapExt,
+                            borderColor: '#ef4444',
+                            borderWidth: 1.5,
+                            tension: 0.35,
+                            pointRadius: 0,
+                            pointHoverRadius: 4,
+                            fill: false,
+                            yAxisID: 'y1'
                         }
                     ]
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
+            animation: false,
                     plugins: {
                         legend: { display: false },
                         tooltip: {
@@ -1288,7 +1397,7 @@ function initIndividualCharts(filterSector) {
                                 label: function(context) {
                                     let index = context.dataIndex > 23 ? 23 : context.dataIndex;
                                     let turnoInfo = index < 8 ? " (T. Mañana)" : (index < 16 ? " (T. Tarde)" : " (T. Noche)");
-                                    return ` ${context.parsed.y.toLocaleString('es-AR', {maximumFractionDigits: 1})} kg${turnoInfo}`;
+                                    return ` ${context.dataset.label.split(' (')[0]}: ${context.parsed.y.toLocaleString('es-AR', {maximumFractionDigits: 1})} kg${turnoInfo}`;
                                 }
                             }
                         }
@@ -1310,7 +1419,8 @@ function initIndividualCharts(filterSector) {
                                 const maxData = Math.max(...machineDataExtended, 0);
                                 return maxData === 0 ? 100 : maxData * 1.10;
                             }
-                        }
+                        },
+                        y1: { display: false, position: 'right', beginAtZero: true, suggestedMax: Math.max(...scrapExt, 1) * 3 }
                     }
                 },
                 plugins: [shiftsBackgroundPlugin, verticalLinePlugin]
@@ -1331,52 +1441,39 @@ function setupTabs() {
 }
 
 // --- FUNCIÓN PARA DESCARGAR LA PÁGINA ACTUAL TAL CUAL SE VE EN PANTALLA ---
-function capturarPantallaAPDF() {
-    const contenedorApp = document.querySelector('.app-container');
-    if (!contenedorApp) return;
-
-    const fechaSeleccionada = (document.getElementById("production-date") && document.getElementById("production-date").value) 
-        ? document.getElementById("production-date").value 
-        : new Date().toISOString().split('T')[0];
-
+async function exportarElementoAPDF(elemento, nombreArchivo, boton) {
+    if (!elemento) return;
     document.body.style.cursor = 'wait';
-    const boton = document.getElementById('btn-export-pdf');
     if (boton) boton.disabled = true;
-
-    html2canvas(contenedorApp, {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: '#0f111a',
-        logging: false
-    }).then(canvas => {
+    try {
+        await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+        await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+        const canvas = await html2canvas(elemento, { scale: 2, useCORS: true, backgroundColor: '#0f111a', logging: false });
         const imgData = canvas.toDataURL('image/png');
-        
         const { jsPDF } = window.jspdf;
-        
         const pdf = new jsPDF('p', 'mm', 'a4');
-        const imgWidth = 210;
-        const pageHeight = 295;
+        const imgWidth = 210, pageHeight = 295;
         const imgHeight = (canvas.height * imgWidth) / canvas.width;
-        let heightLeft = imgHeight;
-        let position = 0;
-
+        let heightLeft = imgHeight, position = 0;
         pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight, undefined, 'FAST');
         heightLeft -= pageHeight;
-
         while (heightLeft >= 0) {
             position = heightLeft - imgHeight;
             pdf.addPage();
             pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight, undefined, 'FAST');
             heightLeft -= pageHeight;
         }
-
-        pdf.save(`Panel_Iniflex_Captura_${fechaSeleccionada}.pdf`);
-        
-        document.body.style.cursor = 'default';
-        if (boton) boton.disabled = false;
-    }).catch(err => {
+        pdf.save(nombreArchivo);
+    } catch (err) {
         console.error("Error al generar la captura:", err);
+    } finally {
         document.body.style.cursor = 'default';
         if (boton) boton.disabled = false;
-    });
+    }
+}
+
+async function capturarPantallaAPDF() {
+    const dp = document.getElementById("production-date");
+    const fecha = (dp && dp.value) ? dp.value : new Date().toISOString().split('T')[0];
+    await exportarElementoAPDF(document.querySelector('.app-container'), `Panel_Iniflex_Captura_${fecha}.pdf`, document.getElementById('btn-export-pdf'));
 }

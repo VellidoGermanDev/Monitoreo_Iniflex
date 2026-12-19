@@ -6,6 +6,67 @@
     <title>Monitoreo Iniflex - Panel de Producción</title>
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        .header-controls select { background: var(--bg-card); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 8px; min-width: 210px; }
+        .header-controls label { white-space: nowrap; }
+        #ctrl-diario { min-width: min(560px, 100%); }
+        .ctrl-col { flex-direction: column; align-items: stretch; gap: 12px; }
+        .turno-card .kpi-info p.turno-scrap, .turno-card .kpi-info p.turno-scrap strong { color: var(--accent-red); }
+        .fila-ctrl { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+        .fila-botones { gap: 10px; flex-wrap: nowrap; }
+        .fila-botones .btn-refresh { flex: 1; justify-content: center; text-align: center; white-space: nowrap; }
+        #estado { margin: 10px 20px; color: var(--text-muted); }
+        #estado.error { color: var(--accent-red); font-weight: bold; }
+        #estado.aviso { color: #f59e0b; font-weight: bold; }
+        .grafico-maq { position: relative; height: 560px; }
+        .tabla-dias { width: calc(100% - 40px); margin: 10px 20px; border-collapse: collapse; background: var(--bg-surface); border-radius: var(--radius); overflow: hidden; }
+        .tabla-dias th, .tabla-dias td { padding: 8px 12px; text-align: right; border-bottom: 1px solid var(--border-color); }
+        .tabla-dias th:first-child, .tabla-dias td:first-child { text-align: left; }
+        .tabla-dias th { color: var(--text-muted); }
+        .tabla-dias .vol { font-size: 0.82em; color: #f8cb38; margin-top: 2px; }
+        .tabla-dias tr.total td { border-top: 2px solid var(--border-color); font-weight: bold; }
+        .tabla-dias .rojo { color: var(--accent-red); }
+.prom-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 16px 0; }
+        .prom-titulo { color: var(--text-muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+        .prom-chip { background: rgba(226,232,240,0.08); border: 1px solid rgba(226,232,240,0.25); color: #e2e8f0; border-radius: 999px; padding: 3px 12px; font-size: 0.85rem; }
+        .prom-chip b { font-size: 1rem; }
+        .prom-ambar { border-color: rgba(248,203,56,0.45); color: #f8cb38; background: rgba(248,203,56,0.08); }
+        .personal-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 10px 20px 0; }
+        .personal-bar .chips-wrapper { margin: 0; }
+        .detalle-maq { margin: 14px 20px 20px; }
+        .tabla-ops { width: 100%; border-collapse: collapse; margin-top: 6px; background: var(--bg-surface); border-radius: var(--radius); overflow: hidden; }
+        .tabla-ops th { text-align: left; color: var(--text-muted); font-size: 0.78rem; text-transform: uppercase; padding: 8px 12px; border-bottom: 1px solid var(--border-color); }
+        .tabla-ops td { padding: 7px 12px; border-bottom: 1px solid var(--border-color); vertical-align: top; font-size: 0.85rem; }
+        .tabla-ops tr:last-child td { border-bottom: none; }
+        .tabla-ops .op-num { font-family: monospace; font-weight: bold; color: #f59e0b; white-space: nowrap; }
+        .tabla-ops .op-desc, .tabla-ops .op-kg, .tabla-ops .op-vol, .tabla-ops .op-vol * { color: #f59e0b; }
+        .tabla-ops .sub { color: var(--text-muted); font-size: 0.75rem; }
+        .tabla-ops td:nth-child(3), .tabla-ops td:nth-child(4) { white-space: nowrap; }
+        .tabla-ops .op-kg, .tabla-ops .op-vol, .tabla-ops th:nth-last-child(-n+2) { text-align: right; white-space: nowrap; }
+        .sin-datos { color: var(--text-muted); font-style: italic; padding: 6px; }
+        .total-scrap .kpi-info p, #global-scrap-percentage { color: var(--accent-red); }
+        .kpi-sub { display: block; margin-top: 4px; color: var(--text-muted); font-size: 0.78rem; }
+        .turno-card .kpi-info p.turno-prod { font-size: 1rem; margin: 2px 0 6px; color: var(--text-muted); }
+        .turno-card .kpi-info p.turno-prod strong { font-size: 1.55rem; color: #ffffff; }
+        .turno-barra { height: 5px; background: rgba(255,255,255,0.08); border-radius: 3px; overflow: hidden; margin: 2px 0 4px; }
+        .turno-barra div { height: 100%; width: 0; border-radius: 3px; }
+        .turno-card .kpi-info p.turno-share { color: var(--text-muted); font-size: 0.76rem; margin-bottom: 6px; }
+        .sector-table-wrap { margin: 10px 20px 20px; background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius); overflow-x: auto; }
+        .tabla-sectores { width: 100%; border-collapse: collapse; }
+        .tabla-sectores caption { text-align: left; padding: 12px 16px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.9rem; }
+        .tabla-sectores th { text-align: right; color: var(--text-muted); font-size: 0.78rem; text-transform: uppercase; padding: 8px 16px; border-top: 1px solid var(--border-color); border-bottom: 1px solid var(--border-color); }
+        .tabla-sectores td { padding: 10px 16px; text-align: right; border-bottom: 1px solid var(--border-color); white-space: nowrap; }
+        .tabla-sectores th:first-child, .tabla-sectores td:first-child { text-align: left; }
+        .tabla-sectores tbody tr:hover { background: rgba(255,255,255,0.03); }
+        .tabla-sectores .st-nombre { font-weight: 700; color: #e2e8f0; text-transform: uppercase; }
+        .tabla-sectores .st-prod { min-width: 200px; }
+        .st-prod-row { display: flex; justify-content: space-between; gap: 12px; }
+        .st-share { color: var(--text-muted); font-size: 0.8rem; }
+        .st-barra { height: 4px; background: rgba(255,255,255,0.08); border-radius: 2px; margin-top: 5px; }
+        .st-barra div { height: 100%; background: #10b981; border-radius: 2px; }
+        .st-act { color: var(--text-muted); }
+        .tabla-sectores tfoot td { font-weight: 700; border-top: 2px solid var(--border-color); border-bottom: none; background: rgba(255,255,255,0.03); }
+    </style>
 </head>
 <body class="app-container">
 
@@ -17,29 +78,46 @@
     <header class="main-header">
         <div class="header-logo">
             <h1>Monitoreo <span>Iniflex</span></h1>
-            <div class="live-container">
-                <span class="badge-live">LIVE</span>
-            </div>
         </div>
         
-        <div class="header-controls">
-            <div class="date-picker-container">
-                <label for="production-date">Día de Producción:</label>
-                <input type="date" id="production-date" name="production-date">
+        <div class="header-controls ctrl-col" id="ctrl-diario">
+            <div class="fila-ctrl" style="justify-content:center;">
+                <div class="date-picker-container">
+                    <label for="production-date">Día de Producción:</label>
+                    <input type="date" id="production-date" name="production-date">
+                </div>
             </div>
-            <button id="btn-refresh" class="btn-refresh" title="Actualizar datos">
-                <i class="fas fa-sync-alt"></i> Actualizar
-            </button>
-            <button id="btn-export-pdf" class="btn-refresh" style="background: #0284c7; color: white;" title="Descargar pantalla actual">
-                <i class="fas fa-camera"></i> Exportar PDF
-            </button>
+            <div class="fila-ctrl fila-botones">
+                <button id="btn-refresh" class="btn-refresh" title="Actualizar datos"><i class="fas fa-sync-alt"></i> Actualizar</button>
+                <button id="btn-export-pdf" class="btn-refresh" style="background: #0284c7; color: white;" title="Descargar pantalla actual"><i class="fas fa-camera"></i> Exportar PDF</button>
+                <button id="btn-ir-semanal" class="btn-refresh"><i class="fas fa-table-columns"></i> Panel Semanal</button>
+            </div>
         </div>
 
-        <div class="header-datetime">
+        <div class="header-datetime" id="hdr-dt-diario">
             <p id="current-date">Cargando fecha...</p>
             <p id="time-range">Rango: 06:00:00 hs a 05:59:59 hs</p>
         </div>
-    </header>   
+
+        <div class="header-controls ctrl-col" id="ctrl-semanal" style="display:none;">
+            <div class="fila-ctrl">
+                <div class="date-picker-container"><label for="sel-maquina">Máquina:</label><select id="sel-maquina"><option value="">Elegir máquina</option></select></div>
+                <div class="date-picker-container"><label for="fecha-desde">Desde:</label><input type="date" id="fecha-desde"></div>
+                <div class="date-picker-container"><label for="fecha-hasta">Hasta:</label><input type="date" id="fecha-hasta"></div>
+            </div>
+            <div class="fila-ctrl fila-botones">
+                <button id="btn-consultar" class="btn-refresh"><i class="fas fa-search"></i> Consultar</button>
+                <button id="btn-export-semanal" class="btn-refresh" style="background: #0284c7; color: white;"><i class="fas fa-camera"></i> Exportar PDF</button>
+                <button id="btn-ir-diario" class="btn-refresh"><i class="fas fa-table-columns"></i> Panel diario</button>
+            </div>
+        </div>
+        <div class="header-datetime" id="hdr-dt-semanal" style="display:none;">
+            <p id="rango-txt">Rango máximo: 7 días</p>
+            <p>Día productivo: 06:00 a 05:59 hs</p>
+        </div>
+    </header>
+
+    <div id="vista-diaria">
 
     <section class="kpi-summary">
         <div class="kpi-card total-prod">
@@ -47,6 +125,7 @@
             <div class="kpi-info">
                 <h3>Producción Total</h3>
                 <p id="global-prod">0 <span class="unit">kg</span></p>
+                <small class="kpi-sub" id="global-prod-sub"></small>
             </div>
         </div>
         <div class="kpi-card total-scrap">
@@ -54,6 +133,7 @@
             <div class="kpi-info">
                 <h3>Scrap Total</h3>
                 <p id="global-scrap">0 <span class="unit">kg</span></p>
+                <small class="kpi-sub" id="global-scrap-sub"></small>
             </div>
         </div>
 
@@ -62,6 +142,7 @@
             <div class="kpi-info">
                 <h3>% Scrap General</h3>
                 <p id="global-scrap-percentage">0.0%</p>
+                <small class="kpi-sub" id="global-pct-sub"></small>
             </div>
         </div>
     </section>
@@ -71,29 +152,30 @@
             <div class="kpi-icon"><i class="fas fa-sun" style="color: #f59e0b;"></i></div>
             <div class="kpi-info">
                 <h3>Turno Mañana</h3>
-                <p>Prod: <strong><span id="turno-mañana-prod">0</span> kg</strong></p>
-                <p>Scrap: <strong><span id="turno-mañana-scrap">0</span> kg</strong></p>
-                <p>% Scrap: <strong><span id="turno-mañana-pct">0.0</span>%</strong></p>
+                <p class="turno-prod"><strong><span id="turno-mañana-prod">0</span></strong> kg</p>
+                <div class="turno-barra"><div id="turno-mañana-barra" style="background: #2ecc71;"></div></div>
+                <p class="turno-share" id="turno-mañana-share">0% de la producción del día</p>
+                <p class="turno-scrap">Scrap: <strong><span id="turno-mañana-scrap">0</span> kg</strong> · <strong><span id="turno-mañana-pct">0.0</span>%</strong></p>
             </div>
         </div>
-        
         <div class="kpi-card turno-card">
             <div class="kpi-icon"><i class="fas fa-cloud-sun" style="color: #fbbf24;"></i></div>
             <div class="kpi-info">
                 <h3>Turno Tarde</h3>
-                <p>Prod: <strong><span id="turno-tarde-prod">0</span> kg</strong></p>
-                <p>Scrap: <strong><span id="turno-tarde-scrap">0</span> kg</strong></p>
-                <p>% Scrap: <strong><span id="turno-tarde-pct">0.0</span>%</strong></p>
+                <p class="turno-prod"><strong><span id="turno-tarde-prod">0</span></strong> kg</p>
+                <div class="turno-barra"><div id="turno-tarde-barra" style="background: #3498db;"></div></div>
+                <p class="turno-share" id="turno-tarde-share">0% de la producción del día</p>
+                <p class="turno-scrap">Scrap: <strong><span id="turno-tarde-scrap">0</span> kg</strong> · <strong><span id="turno-tarde-pct">0.0</span>%</strong></p>
             </div>
         </div>
-        
         <div class="kpi-card turno-card">
             <div class="kpi-icon"><i class="fas fa-moon" style="color: #818cf8;"></i></div>
             <div class="kpi-info">
                 <h3>Turno Noche</h3>
-                <p>Prod: <strong><span id="turno-noche-prod">0</span> kg</strong></p>
-                <p>Scrap: <strong><span id="turno-noche-scrap">0</span> kg</strong></p>
-                <p>% Scrap: <strong><span id="turno-noche-pct">0.0</span>%</strong></p>
+                <p class="turno-prod"><strong><span id="turno-noche-prod">0</span></strong> kg</p>
+                <div class="turno-barra"><div id="turno-noche-barra" style="background: #e74c3c;"></div></div>
+                <p class="turno-share" id="turno-noche-share">0% de la producción del día</p>
+                <p class="turno-scrap">Scrap: <strong><span id="turno-noche-scrap">0</span> kg</strong> · <strong><span id="turno-noche-pct">0.0</span>%</strong></p>
             </div>
         </div>
     </section>
@@ -102,12 +184,13 @@
         <div class="chart-header">
             <i class="fas fa-chart-line"></i> Tendencia de Producción General (kg/h)
         </div>
+        <div id="prom-global" class="prom-bar"></div>
         <div class="chart-body">
             <canvas id="productionChart"></canvas>
         </div>
     </div>
 
-    <div id="sector-totals-container" class="sector-totals-grid">
+    <div id="sector-totals-container" class="sector-table-wrap">
     </div>
 
     <nav class="sector-tabs">
@@ -124,6 +207,35 @@
     <main class="dashboard-grid" id="machines-container">
     </main>
 
+    </div>
+
+    <div id="vista-semanal" style="display:none;">
+        <p id="estado">Elegí una máquina y un rango de fechas, y tocá Consultar.</p>
+        <div id="resultado" style="display:none;">
+            <section class="kpi-summary">
+                <div class="kpi-card total-prod"><div class="kpi-icon"><i class="fas fa-boxes-stacked"></i></div>
+                    <div class="kpi-info"><h3>Producción</h3><p id="k-prod"></p></div></div>
+                <div class="kpi-card total-scrap"><div class="kpi-icon"><i class="fas fa-trash-arrow-up"></i></div>
+                    <div class="kpi-info"><h3>Scrap</h3><p id="k-scrap"></p></div></div>
+                <div class="kpi-card global-porc"><div class="kpi-icon"><i class="fas fa-chart-pie"></i></div>
+                    <div class="kpi-info"><h3>% Scrap</h3><p id="k-pct"></p></div></div>
+                <div class="kpi-card"><div class="kpi-icon"><i class="fas fa-ruler"></i></div>
+                    <div class="kpi-info"><h3>Mts/Bls</h3><p id="k-vol"></p></div></div>
+            </section>
+            <div class="main-chart-wrapper">
+                <div class="chart-header"><i class="fas fa-chart-line"></i> <span id="titulo-grafico">Línea de tiempo</span></div>
+            <div id="promedios" class="prom-bar"></div>
+                <div class="chart-body grafico-maq"><canvas id="chartMaquina"></canvas></div>
+            </div>
+            <table class="tabla-dias">
+                <thead><tr><th>Día</th><th>Mañana</th><th>Tarde</th><th>Noche</th><th>Total del día</th><th>Scrap (kg)</th><th>% Scrap</th></tr></thead>
+                <tbody id="tabla-dias"></tbody>
+            </table>
+            <div class="personal-bar"><span class="history-label">Personal en el rango</span><div id="lista-oper" class="chips-wrapper"></div></div>
+            <div class="detalle-maq"><span class="history-label">OPs procesadas en el rango</span><div id="lista-ops"></div></div>
+        </div>
+    </div>
+
     <div id="modalDatosIncorrectos" style="display:none; position:fixed; z-index:9999; left:0; top:0; width:100%; height:100%; background:rgba(0,0,0,0.8);">
         <div style="background:#1e293b; margin: 15% auto; padding: 30px; width: 90%; max-width: 400px; border-radius: 12px; border: 2px solid #ef4444; text-align: center; color: white;">
             <h2 style="color: #ef4444; margin-top: 0;">⚠️ ATENCIÓN</h2>
@@ -137,7 +249,6 @@
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script src="script.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="maquina.js"></script>
 </body>
 </html>

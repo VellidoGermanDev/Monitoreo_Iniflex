@@ -13,6 +13,26 @@
     "fecha": "18/09/2026",
     "hora": "12:00",
     "mensaje": "12:35hs BAJA DE TENSIÓN" 
-  }   
+  },
+  {
+    "fecha": "13/10/2026",
+    "hora": "22:00",
+    "mensaje": "Parada de Ext / Arranque Rec. MP" 
+  },
+  {
+    "fecha": "17/12/2026",
+    "hora": "15:00", 
+    "mensaje": "Corte de Energía/Parada total de la Planta/14:40hs-18hs" 
+  },
+  {
+    "fecha": "18/12/2026",
+    "hora": "16:00", 
+    "mensaje": "Baja de Tensión 16:00hs" 
+  },
+  {
+    "fecha": "19/12/2026",
+    "hora": "09:30", 
+    "mensaje": "Baja de Tensión 09:30hs" 
+  }             
 ] 
 

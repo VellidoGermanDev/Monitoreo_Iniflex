@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Monitoreo Iniflex - Vista por máquina</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        .header-controls select { background: var(--bg-card); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 8px; min-width: 210px; }
+        #estado { margin: 10px 20px; color: var(--text-muted); }
+        #estado.error { color: var(--accent-red); font-weight: bold; }
+        #estado.aviso { color: #f59e0b; font-weight: bold; }
+        .grafico-maq { position: relative; height: 440px; }
+        .tabla-dias { width: calc(100% - 40px); margin: 10px 20px; border-collapse: collapse; background: var(--bg-surface); border-radius: var(--radius); overflow: hidden; }
+        .tabla-dias th, .tabla-dias td { padding: 8px 12px; text-align: right; border-bottom: 1px solid var(--border-color); }
+        .tabla-dias th:first-child, .tabla-dias td:first-child { text-align: left; }
+        .tabla-dias th { color: var(--text-muted); }
+        .tabla-dias .rojo { color: var(--accent-red); }
+        .detalle-maq { display: grid; grid-template-columns: 2fr 1fr; gap: 20px; margin: 10px 20px; }
+        @media (max-width: 800px) { .detalle-maq { grid-template-columns: 1fr; } }
+        .contenedorFecha {
+            display: flex;
+            flex-direction: column;
+            gap: 12px; /* opcional */
+        }
+    </style>
+</head>
+<body class="app-container">
+
+    <header class="main-header">
+        <div class="header-logo">
+            <h1>Monitoreo <span>Iniflex</span></h1>
+        </div>
+        <div class="header-controls">
+            <div class="date-picker-container">
+                <label for="sel-maquina">Máquina:</label>
+                <select id="sel-maquina"><option value="">Elegir máquina</option></select>
+            </div>
+            <div class="contenedorFecha">
+                <div class="date-picker-container">
+                    <label for="fecha-desde">Desde:</label>
+                    <input type="date" id="fecha-desde">
+                </div>
+                <div class="date-picker-container">
+                    <label for="fecha-hasta">Hasta:</label>
+                    <input type="date" id="fecha-hasta">
+                </div>
+            </div>
+            <div class="contenedorFecha">
+                <button id="btn-consultar" class="btn-refresh"><i class="fas fa-search"></i> Consultar</button>
+                <a href="index.html" class="btn-refresh" style="text-decoration:none;"><i class="fas fa-table-columns"></i> Panel diario</a>
+            </div>
+        </div>
+        <div class="header-datetime">
+            <p id="rango-txt">Rango máximo: 7 días</p>
+            <p>Día productivo: 06:00 a 05:59 hs</p>
+        </div>
+    </header>
+
+    <p id="estado">Elegí una máquina y un rango de fechas, y tocá Consultar.</p>
+
+    <div id="resultado" style="display:none;">
+        <section class="kpi-summary">
+            <div class="kpi-card total-prod"><div class="kpi-icon"><i class="fas fa-boxes-stacked"></i></div>
+                <div class="kpi-info"><h3>Producción</h3><p id="k-prod"></p></div></div>
+            <div class="kpi-card total-scrap"><div class="kpi-icon"><i class="fas fa-trash-arrow-up"></i></div>
+                <div class="kpi-info"><h3>Scrap</h3><p id="k-scrap"></p></div></div>
+            <div class="kpi-card global-porc"><div class="kpi-icon"><i class="fas fa-chart-pie"></i></div>
+                <div class="kpi-info"><h3>% Scrap</h3><p id="k-pct"></p></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><i class="fas fa-ruler"></i></div>
+                <div class="kpi-info"><h3>Mts/Bls</h3><p id="k-vol"></p></div></div>
+        </section>
+
+        <div class="main-chart-wrapper">
+            <div class="chart-header"><i class="fas fa-chart-line"></i> <span id="titulo-grafico">Línea de tiempo</span></div>
+            <div class="chart-body grafico-maq"><canvas id="chartMaquina"></canvas></div>
+        </div>
+
+        <table class="tabla-dias">
+            <thead><tr><th>Día</th><th>Mañana (kg)</th><th>Tarde (kg)</th><th>Noche (kg)</th><th>Total (kg)</th><th>Scrap (kg)</th><th>% Scrap</th></tr></thead>
+            <tbody id="tabla-dias"></tbody>
+        </table>
+
+        <div class="detalle-maq">
+            <div><span class="history-label">OPs procesadas en el rango</span><div id="lista-ops"></div></div>
+            <div><span class="history-label">Personal en el rango</span><div id="lista-oper" class="chips-wrapper"></div></div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="script.js"></script>
+    <script src="maquina.js"></script>
+</body>
+</html>
