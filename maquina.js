@@ -124,11 +124,18 @@ async function consultar() {
     const hProd = Array(N).fill(0), hScrap = Array(N).fill(0), hVolU = Array.from({ length: N }, () => ({}));
     const ops = new Set(), oper = new Set(), qty = {}, opsInfo = {};
 
+    // Máquinas con microterminal: solo para el gráfico se estima el inicio de cada bobina (ver TASAS_KG_H en script.js)
+    const tasa = TASAS_KG_H[id];
+    const eventosEst = [];
+    let previoFin = -Infinity;
+
     prod.forEach(it => {
         const ts = parseIniflexDate(it.data_hora_fim || it.data_registro);
-        if (!enVentana(ts)) return;
+        if (!enVentana(ts)) { if (tasa && ts < ts0) previoFin = Math.max(previoFin, ts); return; }
         const peso = Number(it.peso_bruto) || Number(it.peso_neto) || Number(it.peso) || 0;
         hProd[idx(ts)] += peso;
+        const evento = { ts, kg: peso, vol: {}, op: it.op ? it.op.toString().trim() : null };
+        if (tasa) eventosEst.push(evento);
         if (it.op) {
             const o = it.op.toString().trim();
             ops.add(o);
@@ -142,9 +149,17 @@ async function consultar() {
             const u = it.unidade.toString().trim().toUpperCase();
             let q = Number(it.quantidade) || 0;
             if (q === 0 && Array.isArray(it.ap_lote)) it.ap_lote.forEach(l => q += Number(l.quantidade) || 0);
-            if (q > 0) { const qf = q / (FACTOR_QTY[id] || 1); qty[u] = (qty[u] || 0) + qf; const hv = hVolU[idx(ts)]; hv[u] = (hv[u] || 0) + qf; if (it.op) { const fo = opsInfo[it.op.toString().trim()]; fo.vol[u] = (fo.vol[u] || 0) + qf; } }
+            if (q > 0) { const qf = q / (FACTOR_QTY[id] || 1); qty[u] = (qty[u] || 0) + qf; const hv = hVolU[idx(ts)]; hv[u] = (hv[u] || 0) + qf; if (tasa) evento.vol[u] = (evento.vol[u] || 0) + qf; if (it.op) { const fo = opsInfo[it.op.toString().trim()]; fo.vol[u] = (fo.vol[u] || 0) + qf; } }
         }
     });
+    // Series solo para el gráfico (las tablas y totales usan hProd / hVolU, tal cual se notificó)
+    let hProdGraf = hProd, hVolGraf = hVolU;
+    if (tasa && eventosEst.length) {
+        const rep = repartirEnHoras(eventosEst, tasa, ts0, N, previoFin);
+        hProdGraf = rep.kgHora; hVolGraf = rep.volHora;
+        // Inicio de cada OP = inicio estimado de la primera tanda en la que apareció
+        rep.tandas.forEach(t => t.ops.forEach(o => { const f = opsInfo[o]; if (f) f.ini = Math.min(f.ini, Math.max(t.inicio, ts0)); }));
+    }
     scrap.forEach(it => {
         const ts = parseIniflexDate(it.data_hora_fim || it.data_hora_ini || it.data_hora);
         if (enVentana(ts)) hScrap[idx(ts)] += Number(it.peso) || 0;
@@ -190,7 +205,7 @@ async function consultar() {
         if (i >= 0 && i < N) marcasEvento.push({ i, texto: String(ev.mensaje || '').replace(/\s*\n\s*/g, ' ') });
     });
 
-    pintar({ id, maquina, d, dias, N, ts0, hProd, hScrap, hVolU, ops, opsInfo, oper, qty, cambios, marcasEvento });
+    pintar({ id, maquina, d, dias, N, ts0, hProd, hScrap, hVolU, hProdGraf, hVolGraf, ops, opsInfo, oper, qty, cambios, marcasEvento });
     ultimaConsulta = { nombre: maquina.name, desde: dStr, hasta: hStr };
     const hayDatos = sumar(hProd, 0, N) + sumar(hScrap, 0, N) > 0;
     if (!hayDatos) setEstado(`${maquina.name}: sin registros de producción en el rango elegido.`, 'aviso');
@@ -264,14 +279,14 @@ function dibujarGrafico(r) {
     // Promedio por minuto: horas en marcha con cantidad registrada (cantidad de la hora / 60)
     const tasaPorMin = clave => {
         let tot = 0, h = 0;
-        r.hVolU.forEach((u, i) => {
+        r.hVolGraf.forEach((u, i) => {
             const v = clave === 'MT' ? (u.MT || 0) : (u.UN || 0) + (u.MIL || 0) * 1000;
-            if (r.hProd[i] > 0 && v > 0) { tot += v; h++; }
+            if (r.hProdGraf[i] > 0 && v > 0) { tot += v; h++; }
         });
         return h ? tot / h / 60 : 0;
     };
     const tasas = [{ valor: tasaPorMin('MT'), unidad: 'mts/min' }, { valor: tasaPorMin('UN'), unidad: 'un/min' }].filter(t => t.valor > 0);
-    const enMarcha = r.hProd.filter(v => v > 0);
+    const enMarcha = r.hProdGraf.filter(v => v > 0);
     const promedio = enMarcha.length ? enMarcha.reduce((x, y) => x + y, 0) / enMarcha.length : 0;
     document.getElementById('promedios').innerHTML = promedio > 0
         ? `<span class="prom-titulo">Promedio en marcha</span><span class="prom-chip"><b>${num(promedio, 0)}</b> kg/h</span>`
@@ -341,7 +356,7 @@ function dibujarGrafico(r) {
         }
     };
 
-    const maxY = Math.max(...r.hProd, 0);
+    const maxY = Math.max(...r.hProdGraf, 0);
     const maxS = Math.max(...r.hScrap, 0);
     const holgura = r.marcasEvento.length ? 1.5 : 1.3; // espacio arriba para los carteles
     chartMaq = new Chart(document.getElementById('chartMaquina').getContext('2d'), {
@@ -352,7 +367,7 @@ function dibujarGrafico(r) {
                 { type: 'line', label: 'Scrap (kg/h, eje derecho)', data: r.hScrap, yAxisID: 'y1', borderColor: '#ef4444', backgroundColor: '#ef4444', borderWidth: 1.8, cubicInterpolationMode: 'monotone', pointRadius: 0, pointHoverRadius: 4, fill: false, order: 2 },
                 ...(promedio > 0 ? [{ type: 'line', label: `Promedio en marcha: ${num(promedio, 0)} kg/h`, data: Array(r.N).fill(promedio), yAxisID: 'y', borderColor: 'rgba(226,232,240,0.6)', borderWidth: 1.2, borderDash: [8, 5], pointRadius: 0, pointHoverRadius: 0, fill: false, order: 3 }] : []),
                 {
-                    type: 'line', label: 'Producción (kg/h)', data: r.hProd, yAxisID: 'y', order: 1,
+                    type: 'line', label: 'Producción (kg/h)', data: r.hProdGraf, yAxisID: 'y', order: 1,
                     borderColor: '#00f2fe', borderWidth: 2, cubicInterpolationMode: 'monotone',
                     pointRadius: 0, pointHoverRadius: 5, pointHoverBackgroundColor: '#00f2fe', fill: true,
                     backgroundColor: c => {

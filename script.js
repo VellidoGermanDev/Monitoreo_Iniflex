@@ -15,7 +15,8 @@ const sectorsConfig = [
 
 // Estado global
 let currentData = {};
-let hourlyProduction = Array(24).fill(0); 
+let hourlyProduction = Array(24).fill(0);
+let hourlyProductionGrafico = Array(24).fill(0); // solo para el gráfico general (con inicio de bobina estimado) 
 let productionChartInstance = null; 
 let individualChartsInstances = {}; // Almacena las instancias de los gráficos individuales
 
@@ -25,6 +26,74 @@ window.mapaNombresOps = {};
 // OPs excluidas: se carga UNA vez por actualización (antes se descargaba una vez por máquina)
 let opsExcluidasCache = [];
 const MAX_CONCURRENTES = 6; // máquinas consultadas en paralelo (cada una hace 2 pedidos); ajustable
+// Máquinas con microterminal (inicio = fin = hora en que se cerró la bobina).
+// SOLO PARA LOS GRÁFICOS: el inicio se estima con la tasa de la máquina (kg/h) y el peso se reparte
+// entre las horas trabajadas. Los valores de máquina y de turno siguen siendo los notificados.
+// Para sumar otra máquina (Corte, Corte en línea) alcanza con agregar su ID y su kg/h.
+const TASAS_KG_H = {
+    101: 125, 102: 130, 103: 140, 104: 135, 105: 80, 106: 140,   // Extrusoras 1 a 6 (la 7 no funciona)
+    108: 16, 109: 18, 110: 20, 111: 12, 112: 60,                 // Extrusoras 8 a 12
+    113: 185, 114: 220, 115: 280                                 // Extrusoras 13 a 15 (la 16 no funciona)
+};
+
+function repartirEnHoras(eventos, tasaKgH, ts0, nHoras, finPrevio) {
+    const HORA = 3600000;
+    const kgHora = Array(nHoras).fill(0);
+    const volHora = Array.from({ length: nHoras }, () => ({}));
+
+    // Varias bobinas salen juntas y se notifican una tras otra: las que caen dentro de los 5 minutos
+    // posteriores a la primera se tratan como una sola tanda que termina en la última notificación
+    const MARGEN_TANDA = 5 * 60000;
+    const grupos = [];
+    eventos.slice().sort((a, b) => a.ts - b.ts).forEach(e => {
+        const g = grupos[grupos.length - 1];
+        if (g && e.ts - g.primero <= MARGEN_TANDA) {
+            g.kg += e.kg;
+            g.ts = e.ts;
+            Object.keys(e.vol).forEach(u => { g.vol[u] = (g.vol[u] || 0) + e.vol[u]; });
+            if (e.op) g.ops.add(e.op);
+        } else {
+            grupos.push({ ts: e.ts, primero: e.ts, kg: e.kg, vol: { ...e.vol }, ops: new Set(e.op ? [e.op] : []) });
+        }
+    });
+
+    // Una máquina hace una bobina a la vez: el inicio estimado nunca es anterior al fin de la bobina previa
+    let previo = finPrevio === undefined ? -Infinity : finPrevio;
+    grupos.forEach(g => {
+        const fin = g.ts;
+        const inicio = Math.min(Math.max(fin - (g.kg / tasaKgH) * HORA, previo), fin);
+        g.inicio = inicio;
+        const span = fin - inicio;
+        const reparto = [];
+        if (span < 60000) {
+            reparto.push([Math.floor((fin - ts0) / HORA), 1]);
+        } else {
+            for (let i = Math.floor((inicio - ts0) / HORA); i <= Math.floor((fin - ts0) / HORA); i++) {
+                const h0 = ts0 + i * HORA;
+                const solape = Math.min(fin, h0 + HORA) - Math.max(inicio, h0);
+                if (solape > 0) reparto.push([i, solape / span]);
+            }
+        }
+        reparto.forEach(([i, f]) => {
+            if (i < 0 || i >= nHoras) return;   // lo que cae fuera del rango pertenece al día anterior
+            kgHora[i] += g.kg * f;
+            Object.keys(g.vol).forEach(u => { volHora[i][u] = (volHora[i][u] || 0) + g.vol[u] * f; });
+        });
+        previo = fin;
+    });
+
+    // El reparto solo mueve kg entre horas: se escala para que el total coincida con lo notificado
+    const totKg = grupos.reduce((s, g) => s + g.kg, 0);
+    const sumKg = kgHora.reduce((s, v) => s + v, 0);
+    if (sumKg > 0) { const k = totKg / sumKg; for (let i = 0; i < nHoras; i++) kgHora[i] *= k; }
+    const totVol = {}, sumVol = {};
+    grupos.forEach(g => Object.keys(g.vol).forEach(u => { totVol[u] = (totVol[u] || 0) + g.vol[u]; }));
+    volHora.forEach(h => Object.keys(h).forEach(u => { sumVol[u] = (sumVol[u] || 0) + h[u]; }));
+    volHora.forEach(h => Object.keys(h).forEach(u => { if (sumVol[u] > 0) h[u] *= totVol[u] / sumVol[u]; }));
+
+    return { kgHora, volHora, tandas: grupos.map(g => ({ inicio: g.inicio, fin: g.ts, ops: Array.from(g.ops) })) };
+}
+
 async function cargarOpsExcluidas() {
     try {
         const r = await fetch('opsExcluidas.json');
@@ -254,7 +323,8 @@ async function fetchDashboardData() {
     console.log("=== INICIANDO CARGA GENERAL DEL DASHBOARD ===");
     const infoFechas = getSelectedDateRange();
     currentData = {}; 
-    hourlyProduction = Array(24).fill(0); 
+    hourlyProduction = Array(24).fill(0);
+    hourlyProductionGrafico = Array(24).fill(0); 
 
     if (loadingText) loadingText.innerHTML = "";
 
@@ -497,6 +567,10 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             if (modalErr) modalErr.style.display = 'block';
         }
 
+        const tasaKgH = TASAS_KG_H[idNumerico];
+        const eventosEst = [];
+        let previoFin = -Infinity;
+
         let totalProdKilos = 0;
         let listaOPs = new Set();
         let listaOperadores = new Set();
@@ -516,6 +590,7 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
                     if (timestampReferencia >= estrictoInicio && timestampReferencia <= estrictoFin) {
                         const pesoItem = (Number(item.peso_bruto) || Number(item.peso_neto) || Number(item.peso) || 0);
                         totalProdKilos += pesoItem;
+                        if (tasaKgH) eventosEst.push({ ts: timestampReferencia, kg: pesoItem, vol: {} });
                         
                         const dtRef = new Date(timestampReferencia);
                         const horaRef = dtRef.getHours();
@@ -553,10 +628,20 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
                         if (indexCasillero >= 0 && indexCasillero < 24) {
                             hourlyProduction[indexCasillero] += pesoItem;
                             machineHourlyHistory[indexCasillero] += pesoItem;
+                            if (!tasaKgH) hourlyProductionGrafico[indexCasillero] += pesoItem;
                         }
+                    } else if (tasaKgH && timestampReferencia < estrictoInicio) {
+                        previoFin = Math.max(previoFin, timestampReferencia);
                     }
                 }
             });
+        }
+
+        // Serie solo para dibujar: sin huecos entre el inicio estimado y el fin de cada bobina
+        let machineHourlyGrafico = machineHourlyHistory.slice();
+        if (tasaKgH && eventosEst.length) {
+            machineHourlyGrafico = repartirEnHoras(eventosEst, tasaKgH, estrictoInicio, 24, previoFin).kgHora;
+            for (let i = 0; i < 24; i++) hourlyProductionGrafico[i] += machineHourlyGrafico[i];
         }
 
         let totalScrapKilos = 0;
@@ -593,6 +678,7 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
             operadores: listaOperadores.size > 0 ? Array.from(listaOperadores).join(", ") : "Sin datos",
             ops: listaOPs.size > 0 ? Array.from(listaOPs).join(", ") : "Sin datos",
             hourlyHistory: machineHourlyHistory,
+            hourlyHistoryGrafico: machineHourlyGrafico,
             hourlyVolumeByUnit: machineHourlyVolumeByUnit,
             hourlyScrapHistory: machineHourlyScrapHistory,
             puntosCambio: misPuntosDeCambio
@@ -887,13 +973,13 @@ async function initGlobalChart() {
         { nombre: 'Tarde', ini: 8, fin: 16, fondo: '#111926', texto: '#3498db', prom: promHoras(8, 16) },
         { nombre: 'Noche', ini: 16, fin: 24, fondo: '#1b141c', texto: '#e74c3c', prom: promHoras(16, 24) }
     ];
-    const iPico = hourlyProduction.indexOf(Math.max(...hourlyProduction));
+    const iPico = hourlyProductionGrafico.indexOf(Math.max(...hourlyProductionGrafico));
     const chipsEl = document.getElementById('prom-global');
     if (chipsEl) {
         chipsEl.innerHTML = '<span class="prom-titulo">Promedio por turno</span>'
             + turnosG.map(t => `<span class="prom-chip" style="border-color:${t.texto};color:${t.texto};background:${t.fondo};"><b>${fmt0(t.prom)}</b> kg/h · ${t.nombre}</span>`).join('')
             + `<span class="prom-chip"><b>${fmt0(promHoras(0, 24))}</b> kg/h · Día</span>`
-            + (hourlyProduction[iPico] > 0 ? `<span class="prom-chip prom-ambar">Pico <b>${fmt0(hourlyProduction[iPico])}</b> kg/h · ${globalLabels[iPico]} hs</span>` : '');
+            + (hourlyProductionGrafico[iPico] > 0 ? `<span class="prom-chip prom-ambar">Pico <b>${fmt0(hourlyProductionGrafico[iPico])}</b> kg/h · ${globalLabels[iPico]} hs</span>` : '');
     }
 
     const bandasGlobal = {
@@ -938,9 +1024,9 @@ async function initGlobalChart() {
     const puntoPico = {
         id: 'puntoPico',
         afterDatasetsDraw(chart) {
-            if (!(hourlyProduction[iPico] > 0)) return;
+            if (!(hourlyProductionGrafico[iPico] > 0)) return;
             const { ctx, scales: { x, y } } = chart;
-            const px = x.getPixelForValue(iPico), py = y.getPixelForValue(hourlyProduction[iPico]);
+            const px = x.getPixelForValue(iPico), py = y.getPixelForValue(hourlyProductionGrafico[iPico]);
             ctx.save();
             ctx.fillStyle = 'rgba(248,203,56,0.25)'; ctx.beginPath(); ctx.arc(px, py, 14, 0, Math.PI * 2); ctx.fill();
             ctx.fillStyle = '#f8cb38'; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.5;
@@ -953,7 +1039,7 @@ async function initGlobalChart() {
     Object.values(currentData).forEach(d => (d.hourlyScrapHistory || []).forEach((v, i) => { if (i < 24) scrapGlobal[i] += Number(v) || 0; }));
     const scrapGlobalExt = [...scrapGlobal, scrapGlobal[23]];
 
-    const chartDataExtended = [...hourlyProduction, hourlyProduction[23]];
+    const chartDataExtended = [...hourlyProductionGrafico, hourlyProductionGrafico[23]];
     const maxProd = Math.max(...chartDataExtended, 0);
     const suggestedMaxY = maxProd > 0 ? maxProd * 1.10 : 1000;
 
@@ -1256,7 +1342,8 @@ function initIndividualCharts(filterSector) {
                 puntosCambio: [] 
             };
             
-            const machineDataExtended = [...data.hourlyHistory, data.hourlyHistory[23]];
+            const histGraf = data.hourlyHistoryGrafico || data.hourlyHistory;
+            const machineDataExtended = [...histGraf, histGraf[23]];
             const scrapHist = data.hourlyScrapHistory || Array(24).fill(0);
             const scrapExt = [...scrapHist, scrapHist[23] || 0];
 
