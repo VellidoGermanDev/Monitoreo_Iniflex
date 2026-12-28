@@ -33,6 +33,11 @@
     "fecha": "19/12/2026",
     "hora": "09:30", 
     "mensaje": "Baja de Tensión 09:30hs" 
+  } ,
+  {
+    "fecha": "23/12/2026",
+    "hora": "14:30", 
+    "mensaje": "Baja de Tensión 14:30hs" 
   }             
 ] 
 

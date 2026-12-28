@@ -127,6 +127,8 @@ async function consultar() {
     // Máquinas con microterminal: solo para el gráfico se estima el inicio de cada bobina (ver TASAS_KG_H en script.js)
     const tasa = TASAS_KG_H[id];
     const eventosEst = [];
+    const usaInt = MAQUINAS_INICIO_FIN_REAL.has(id);   // inicio y fin reales (impresión y recuperadoras)
+    const eventosInt = [];
     let previoFin = -Infinity;
 
     prod.forEach(it => {
@@ -136,6 +138,7 @@ async function consultar() {
         hProd[idx(ts)] += peso;
         const evento = { ts, kg: peso, vol: {}, op: it.op ? it.op.toString().trim() : null };
         if (tasa) eventosEst.push(evento);
+        if (usaInt) { evento.ini = parseIniflexDate(it.data_hora_ini); eventosInt.push(evento); }
         if (it.op) {
             const o = it.op.toString().trim();
             ops.add(o);
@@ -149,12 +152,15 @@ async function consultar() {
             const u = it.unidade.toString().trim().toUpperCase();
             let q = Number(it.quantidade) || 0;
             if (q === 0 && Array.isArray(it.ap_lote)) it.ap_lote.forEach(l => q += Number(l.quantidade) || 0);
-            if (q > 0) { const qf = q / (FACTOR_QTY[id] || 1); qty[u] = (qty[u] || 0) + qf; const hv = hVolU[idx(ts)]; hv[u] = (hv[u] || 0) + qf; if (tasa) evento.vol[u] = (evento.vol[u] || 0) + qf; if (it.op) { const fo = opsInfo[it.op.toString().trim()]; fo.vol[u] = (fo.vol[u] || 0) + qf; } }
+            if (q > 0) { const qf = q / (FACTOR_QTY[id] || 1); qty[u] = (qty[u] || 0) + qf; const hv = hVolU[idx(ts)]; hv[u] = (hv[u] || 0) + qf; if (tasa || usaInt) evento.vol[u] = (evento.vol[u] || 0) + qf; if (it.op) { const fo = opsInfo[it.op.toString().trim()]; fo.vol[u] = (fo.vol[u] || 0) + qf; } }
         }
     });
     // Series solo para el gráfico (las tablas y totales usan hProd / hVolU, tal cual se notificó)
     let hProdGraf = hProd, hVolGraf = hVolU;
-    if (tasa && eventosEst.length) {
+    if (usaInt && eventosInt.length) {
+        const rep = repartirPorIntervalo(eventosInt, ts0, N);
+        hProdGraf = rep.kgHora; hVolGraf = rep.volHora;
+    } else if (tasa && eventosEst.length) {
         const rep = repartirEnHoras(eventosEst, tasa, ts0, N, previoFin);
         hProdGraf = rep.kgHora; hVolGraf = rep.volHora;
         // Inicio de cada OP = inicio estimado de la primera tanda en la que apareció

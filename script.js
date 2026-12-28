@@ -36,6 +36,54 @@ const TASAS_KG_H = {
     113: 185, 114: 220, 115: 280                                 // Extrusoras 13 a 15 (la 16 no funciona)
 };
 
+// Impresión, Laminado, Refile y Recuperadoras: las notificaciones traen inicio y fin REALES de cada bobina,
+// así que el peso se reparte entre esas horas sin necesidad de tasas.
+// SOLO PARA EL GRÁFICO DE LA TARJETA / SEMANAL: los valores y el gráfico general siguen siendo los oficiales.
+const MAQUINAS_INICIO_FIN_REAL = new Set([201, 202, 203, 204, 301, 302, 401, 402, 403, 404, 701, 702]);
+const MAX_HORAS_BOBINA = 3;   // más que esto entre inicio y fin incluye tiempo sin producir (ver abajo)
+
+function repartirPorIntervalo(eventos, ts0, nHoras) {
+    const HORA = 3600000, MAX = MAX_HORAS_BOBINA * HORA;
+    const kgHora = Array(nHoras).fill(0);
+    const volHora = Array.from({ length: nHoras }, () => ({}));
+
+    // Velocidad habitual de la máquina (kg/h): mediana de los registros de duración normal
+    const tasas = eventos
+        .filter(e => e.ini > 0 && e.ts - e.ini >= 60000 && e.ts - e.ini <= MAX && e.kg > 0)
+        .map(e => e.kg / ((e.ts - e.ini) / HORA))
+        .sort((x, y) => x - y);
+    const tasaRef = tasas.length ? tasas[Math.floor(tasas.length / 2)] : 0;
+
+    eventos.forEach(e => {
+        const vol = e.vol || {};
+        let ini = e.ini;
+        let conInicio = ini > 0 && e.ts - ini >= 60000;
+        // El inicio de una bobina es el fin de la anterior: si pasaron más de 3 h, la máquina estuvo parada.
+        // Se toma solo el tramo de trabajo estimado con su velocidad habitual (o, sin referencia, todo a la hora del fin).
+        if (conInicio && e.ts - ini > MAX) {
+            if (tasaRef > 0) ini = e.ts - Math.min(MAX, Math.max(60000, (e.kg / tasaRef) * HORA));
+            else conInicio = false;
+        }
+        const reparto = [];
+        if (!conInicio) {
+            reparto.push([Math.floor((e.ts - ts0) / HORA), 1]);
+        } else {
+            const span = e.ts - ini;
+            for (let i = Math.floor((ini - ts0) / HORA); i <= Math.floor((e.ts - ts0) / HORA); i++) {
+                const h0 = ts0 + i * HORA;
+                const solape = Math.min(e.ts, h0 + HORA) - Math.max(ini, h0);
+                if (solape > 0) reparto.push([i, solape / span]);
+            }
+        }
+        reparto.forEach(([i, f]) => {
+            if (i < 0 || i >= nHoras) return;   // la parte fuera del día productivo se ve en el día que corresponde
+            kgHora[i] += e.kg * f;
+            Object.keys(vol).forEach(u => { volHora[i][u] = (volHora[i][u] || 0) + vol[u] * f; });
+        });
+    });
+    return { kgHora, volHora };
+}
+
 function repartirEnHoras(eventos, tasaKgH, ts0, nHoras, finPrevio) {
     const HORA = 3600000;
     const kgHora = Array(nHoras).fill(0);
@@ -569,6 +617,8 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
 
         const tasaKgH = TASAS_KG_H[idNumerico];
         const eventosEst = [];
+        const usaIntervalo = MAQUINAS_INICIO_FIN_REAL.has(idNumerico);
+        const eventosInt = [];
         let previoFin = -Infinity;
 
         let totalProdKilos = 0;
@@ -591,6 +641,7 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
                         const pesoItem = (Number(item.peso_bruto) || Number(item.peso_neto) || Number(item.peso) || 0);
                         totalProdKilos += pesoItem;
                         if (tasaKgH) eventosEst.push({ ts: timestampReferencia, kg: pesoItem, vol: {} });
+                        if (usaIntervalo) eventosInt.push({ ts: timestampReferencia, ini: parseIniflexDate(item.data_hora_ini), kg: pesoItem });
                         
                         const dtRef = new Date(timestampReferencia);
                         const horaRef = dtRef.getHours();
@@ -642,6 +693,10 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
         if (tasaKgH && eventosEst.length) {
             machineHourlyGrafico = repartirEnHoras(eventosEst, tasaKgH, estrictoInicio, 24, previoFin).kgHora;
             for (let i = 0; i < 24; i++) hourlyProductionGrafico[i] += machineHourlyGrafico[i];
+        }
+        // Inicio y fin reales: solo la tarjeta de la máquina (el gráfico general sigue con los datos oficiales)
+        if (usaIntervalo && eventosInt.length) {
+            machineHourlyGrafico = repartirPorIntervalo(eventosInt, estrictoInicio, 24).kgHora;
         }
 
         let totalScrapKilos = 0;
@@ -1210,7 +1265,7 @@ function renderDashboard(filterSector) {
                 if (i < 8) scrapManana += val; else if (i < 16) scrapTarde += val; else scrapNoche += val;
             }
 
-            if (/*esHecce2*/ esElba4 /* || esElba5  */) {
+            if (esHecce2 /* esElba4 || esElba5  */) {
                 volManana = volManana / 1;
                 volTarde = volTarde / 1;
                 volNoche = volNoche / 1;
