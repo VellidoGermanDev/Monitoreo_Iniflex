@@ -4,7 +4,6 @@
 
 const MAX_DIAS = 7;
 const HORA_MS = 3600000;
-const FACTOR_QTY = { 505: 2, 509: 2, 510: 2 }; // misma corrección de volumen que el panel diario
 let chartMaq = null;
 let ultimaConsulta = null;
 
@@ -148,11 +147,9 @@ async function consultar() {
             f.kg += peso;
         }
         if (it.nome_operador) oper.add(it.nome_operador.trim());
-        if (it.unidade) {
-            const u = it.unidade.toString().trim().toUpperCase();
-            let q = Number(it.quantidade) || 0;
-            if (q === 0 && Array.isArray(it.ap_lote)) it.ap_lote.forEach(l => q += Number(l.quantidade) || 0);
-            if (q > 0) { const qf = q / (FACTOR_QTY[id] || 1); qty[u] = (qty[u] || 0) + qf; const hv = hVolU[idx(ts)]; hv[u] = (hv[u] || 0) + qf; if (tasa || usaInt) evento.vol[u] = (evento.vol[u] || 0) + qf; if (it.op) { const fo = opsInfo[it.op.toString().trim()]; fo.vol[u] = (fo.vol[u] || 0) + qf; } }
+        const cant = cantidadDeRegistro(it, id);
+        {
+            if (cant) { const u = cant.uni, qf = cant.qty; qty[u] = (qty[u] || 0) + qf; const hv = hVolU[idx(ts)]; hv[u] = (hv[u] || 0) + qf; if (tasa || usaInt) evento.vol[u] = (evento.vol[u] || 0) + qf; if (it.op) { const fo = opsInfo[it.op.toString().trim()]; fo.vol[u] = (fo.vol[u] || 0) + qf; } }
         }
     });
     // Series solo para el gráfico (las tablas y totales usan hProd / hVolU, tal cual se notificó)

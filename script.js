@@ -36,6 +36,36 @@ const TASAS_KG_H = {
     113: 185, 114: 220, 115: 280                                 // Extrusoras 13 a 15 (la 16 no funciona)
 };
 
+// Corte (501-513) e ICL (601-604): las cantidades se expresan SIEMPRE en UN (MIL x 1000).
+// El campo "quantidade" del registro viene REDONDEADO a entero (0,5 MIL figura como 1 y 1,5 MIL como 2);
+// el detalle por lote (ap_lote) trae la cantidad exacta, así que en Corte/ICL se usa la suma de los lotes.
+// El resto de los sectores se calcula como siempre.
+function esCorteOICL(id) {
+    const n = Number(id);
+    return (n >= 501 && n <= 513) || (n >= 601 && n <= 604);
+}
+
+function cantidadDeRegistro(item, idMaquina) {
+    if (!item.unidade) return null;
+    let uni = item.unidade.toString().trim().toUpperCase();
+    const qItem = Number(item.quantidade) || 0;
+
+    if (!esCorteOICL(idMaquina)) {
+        let q = qItem;
+        if (q === 0 && Array.isArray(item.ap_lote)) item.ap_lote.forEach(l => { q += Number(l.quantidade) || 0; });
+        return q > 0 ? { uni, qty: q } : null;
+    }
+
+    let q = 0;
+    if (Array.isArray(item.ap_lote)) item.ap_lote.forEach(l => { q += Number(l.quantidade) || 0; });
+    if (!(q > 0)) q = qItem;
+    if (qItem > 0 && Math.abs(q - qItem) > 0.5 + 1e-9) {
+        console.warn(`Cantidad inconsistente en máquina ${idMaquina}, OP ${item.op}: lotes=${q} / registro=${qItem}`);
+    }
+    if (uni === 'MIL') { uni = 'UN'; q = Math.round(q * 1000); }
+    return q > 0 ? { uni, qty: q } : null;
+}
+
 // Impresión, Laminado, Refile y Recuperadoras: las notificaciones traen inicio y fin REALES de cada bobina,
 // así que el peso se reparte entre esas horas sin necesidad de tasas.
 // SOLO PARA EL GRÁFICO DE LA TARJETA / SEMANAL: los valores y el gráfico general siguen siendo los oficiales.
@@ -648,31 +678,16 @@ async function fetchMachineData(recursoId, fechaBaseObj, dataFimStr) {
                         let indexCasillero = horaRef - 6;
                         if (indexCasillero < 0) indexCasillero += 24; 
                         
-                        if (item.unidade) {
-                            const uni = item.unidade.toString().trim().toUpperCase();
-                            let qtyItem = Number(item.quantidade) || 0;
-                            
-                            if (qtyItem === 0 && Array.isArray(item.ap_lote) && item.ap_lote.length > 0) {
-                                item.ap_lote.forEach(lote => {
-                                    qtyItem += (Number(lote.quantidade) || 0);
-                                });
-                            }
-                            
-                            if (qtyItem > 0) {
-                                if (!cantidadesAcumuladas[uni]) {
-                                    cantidadesAcumuladas[uni] = 0;
-                                }
-                                cantidadesAcumuladas[uni] += qtyItem;
-                                
-                                if (indexCasillero >= 0 && indexCasillero < 24) {
-                                    if (!machineHourlyVolumeByUnit[indexCasillero][uni]) {
-                                        machineHourlyVolumeByUnit[indexCasillero][uni] = 0;
-                                    }
-                                    machineHourlyVolumeByUnit[indexCasillero][uni] += qtyItem;
-                                }
+                        const cant = cantidadDeRegistro(item, idNumerico);
+                        if (cant) {
+                            const uni = cant.uni;
+                            const qtyItem = cant.qty;
+                            cantidadesAcumuladas[uni] = (cantidadesAcumuladas[uni] || 0) + qtyItem;
+                            if (indexCasillero >= 0 && indexCasillero < 24) {
+                                machineHourlyVolumeByUnit[indexCasillero][uni] = (machineHourlyVolumeByUnit[indexCasillero][uni] || 0) + qtyItem;
                             }
                         }
-                        
+
                         if (item.op) listaOPs.add(item.op.toString().trim());
                         if (item.nome_operador) listaOperadores.add(item.nome_operador.trim());
 
@@ -1215,16 +1230,11 @@ function renderDashboard(filterSector) {
                 operHTML = data.operadores.split(", ").map(op => `<span class="user-chip">${op}</span>`).join("");
             }
 
-            const esElba4 = (machine.id == 509);
-            const esHecce2 = (machine.id == 505);
-            const esElba5 = (machine.id == 510);
-            //const esRudra1 = (machine.id == 501);
-
             // Generamos una copia limpia para visualización sin mutar la fuente global (evita acumulativo al cambiar tabs)
             const displayQuantities = {};
             if (data.quantities) {
                 Object.keys(data.quantities).forEach(key => {
-                    displayQuantities[key] = (esHecce2 || esElba4 || esElba5) ? (data.quantities[key] / 2) : data.quantities[key];
+                    displayQuantities[key] = data.quantities[key];
                 });
             }
 
@@ -1241,12 +1251,21 @@ function renderDashboard(filterSector) {
                 }
             }
 
+            // Corte/ICL: los turnos muestran la unidad principal de la máquina (normalmente UN), sin mezclar unidades
+            let unidadPrincipal = null;
+            if (esCorteOICL(machine.id) && data.quantities) {
+                let maxQ = 0;
+                Object.keys(data.quantities).forEach(k => { if (data.quantities[k] > maxQ) { maxQ = data.quantities[k]; unidadPrincipal = k; } });
+            }
+
             const histVol = data.hourlyVolumeByUnit || Array(24).fill({});
             for (let i = 0; i < 24; i++) {
                 let volHora = 0;
                 const horaActual = histVol[i] || {};
 
-                if (horaActual["MIL"] && horaActual["MIL"] > 0) {
+                if (unidadPrincipal) {
+                    volHora = horaActual[unidadPrincipal] || 0;
+                } else if (horaActual["MIL"] && horaActual["MIL"] > 0) {
                     volHora = horaActual["MIL"] * 1000;
                 } else if (horaActual["UN"] && horaActual["UN"] > 0) {
                     volHora = horaActual["UN"];
@@ -1263,12 +1282,6 @@ function renderDashboard(filterSector) {
             for (let i = 0; i < 24; i++) {
                 let val = histScrap[i];
                 if (i < 8) scrapManana += val; else if (i < 16) scrapTarde += val; else scrapNoche += val;
-            }
-
-            if (esHecce2 /* esElba4 || esElba5  */) {
-                volManana = volManana / 1;
-                volTarde = volTarde / 1;
-                volNoche = volNoche / 1;
             }
 
             const tieneActividad = (prodManana + prodTarde + prodNoche > 0) || (scrapManana + scrapTarde + scrapNoche > 0);
